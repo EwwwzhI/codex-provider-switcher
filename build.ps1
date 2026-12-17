@@ -26,7 +26,7 @@ if (-not (Test-Path -LiteralPath $iconTarget -PathType Leaf) -or
     & $Python tools\make_icon.py
     if ($LASTEXITCODE -ne 0) { throw 'Icon generation failed.' }
 }
-& $Python -m PyInstaller --noconfirm --clean --onefile --windowed --name CodexProviderSwitcher --icon provider_switcher\assets\app-icon.ico --add-data 'provider_switcher\assets\app-icon.png;provider_switcher\assets' gui_main.py
+& $Python -m PyInstaller --noconfirm --clean tools\CodexProviderSwitcher.spec
 if ($LASTEXITCODE -ne 0) { throw 'GUI packaging failed.' }
 & $Python -m PyInstaller --noconfirm --clean --onefile --console --name codex-provider --icon provider_switcher\assets\app-icon.ico cli_main.py
 if ($LASTEXITCODE -ne 0) { throw 'CLI packaging failed.' }
@@ -42,7 +42,11 @@ try {
         throw 'Packaged CLI smoke test failed.'
     }
     $start = [Diagnostics.ProcessStartInfo]::new()
-    $start.FileName = Join-Path $PSScriptRoot 'dist\CodexProviderSwitcher.exe'
+    $start.FileName = Join-Path $PSScriptRoot 'dist\Codex 换源.exe'
+    $info = (Get-Item -LiteralPath $start.FileName).VersionInfo
+    if ($info.ProductName -ne 'Codex 换源' -or $info.FileDescription -ne $info.ProductName) {
+        throw 'Packaged GUI application name mismatch.'
+    }
     $start.UseShellExecute = $false
     [void]$start.ArgumentList.Add('--codex-home')
     [void]$start.ArgumentList.Add($demoHome)
@@ -62,7 +66,14 @@ finally {
         Remove-Item -LiteralPath $smokeRoot -Recurse -Force
     }
 }
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'README.md') -Destination (Join-Path $PSScriptRoot 'dist\使用说明.md')
+# Keep the release guide's relative links valid after renaming the root files.
+$readme = Get-Content -LiteralPath 'README.md' -Raw
+$readme.Replace('provider_switcher/assets/app-icon.png', 'app-icon.png').Replace('VALIDATION.md', '验收报告.md') |
+    Set-Content -LiteralPath 'dist\使用说明.md' -NoNewline -Encoding utf8
+Copy-Item -LiteralPath 'CHANGELOG.md', 'SECURITY.md' -Destination 'dist'
+New-Item -ItemType Directory -Path 'dist\docs\images' -Force | Out-Null
+Copy-Item -LiteralPath 'docs\guide.md' -Destination 'dist\docs'
+Copy-Item -Path 'docs\images\*.png' -Destination 'dist\docs\images'
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'LICENSE') -Destination (Join-Path $PSScriptRoot 'dist\LICENSE')
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'VALIDATION.md') -Destination (Join-Path $PSScriptRoot 'dist\验收报告.md')
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'install-shortcut.ps1') -Destination (Join-Path $PSScriptRoot 'dist\install-shortcut.ps1')

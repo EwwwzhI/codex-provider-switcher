@@ -163,6 +163,17 @@ def test_running_process_guard(home, monkeypatch):
     assert not core.operations(home)
 
 
+@pytest.mark.parametrize("missing_path", [None, ""])
+def test_empty_rollout_path_is_a_missing_file_not_a_catalog_failure(home, missing_path):
+    execute(home, "UPDATE threads SET rollout_path=? WHERE id=?", (missing_path, IDS[0]))
+    rows = {r["id"]: r for r in core.catalog(home)["threads"]}
+    assert rows[IDS[0]]["error"] == core.MISSING_FILE
+    assert not rows[IDS[0]]["rollout_path"]
+    assert not rows[IDS[3]]["error"]
+    with pytest.raises(core.SwitchError, match="会话文件缺失"):
+        core.preview(home, [IDS[0]], "wzh")
+
+
 def test_database_lock(home):
     c = sqlite3.connect(home / "state_5.sqlite")
     c.execute("BEGIN IMMEDIATE")
@@ -366,4 +377,28 @@ core.switch(core.home_path(sys.argv[1]), sys.argv[3:], 'wzh', _fault=crash)
     assert result.returncode == 79, result.stderr
     op = core.pending(home)[0]
     core.restore(home, op['id'])
+    assert snapshot(home) == before
+
+
+def test_switch_updates_items_revision_byte_offset(home):
+    # 为 thread_history_projection_state 添加新版 Codex 的 items_revision_byte_offset 字段并验证切换与恢复
+    with sqlite3.connect(home / "thread_history_1.sqlite") as c:
+        c.execute("ALTER TABLE thread_history_projection_state ADD COLUMN items_revision TEXT")
+        c.execute("ALTER TABLE thread_history_projection_state ADD COLUMN items_revision_byte_offset INTEGER")
+        c.execute("UPDATE thread_history_projection_state SET items_revision='rev1', items_revision_byte_offset=next_rollout_byte_offset")
+        before_offset = c.execute(
+            "SELECT items_revision_byte_offset FROM thread_history_projection_state WHERE thread_id=?", (IDS[0],)
+        ).fetchone()[0]
+    before = snapshot(home)
+    plan = core.preview(home, [IDS[0]], "wzh")
+    delta = plan["entries"][0]["byte_delta"]
+    result = core.switch(home, [IDS[0]], "wzh")
+    with sqlite3.connect(home / "thread_history_1.sqlite") as c:
+        after_next, after_rev = c.execute(
+            "SELECT next_rollout_byte_offset, items_revision_byte_offset FROM thread_history_projection_state WHERE thread_id=?",
+            (IDS[0],),
+        ).fetchone()
+    assert after_rev == before_offset + delta
+    assert after_rev == after_next
+    core.restore(home, result["id"])
     assert snapshot(home) == before

@@ -11,6 +11,7 @@ htmlcov/
 build/
 dist/
 *.spec
+!tools/CodexProviderSwitcher.spec
 artifacts/
 
 # Local editor and Windows files

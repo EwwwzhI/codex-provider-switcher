@@ -62,5 +62,5 @@ jobs:
             "${{ steps.package.outputs.archive }}" `
             SHA256SUMS.txt `
             --verify-tag `
-            --title "Codex Provider Switcher ${{ github.ref_name }}" `
+            --title "Codex 换源 ${{ github.ref_name }}" `
             --notes-file RELEASE_NOTES.md

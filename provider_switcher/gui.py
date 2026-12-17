@@ -1,56 +1,59 @@
 from __future__ import annotations
 
 import argparse
-import datetime as dt
 from pathlib import Path
 import sys
 
-from PySide6.QtCore import QRect, QSize, Qt, QThread, QTimer, QSettings, QUrl
+from PySide6.QtCore import QEvent, QSize, Qt, QThread, QTimer, QSettings, QSignalBlocker, QUrl
 from PySide6.QtGui import (
-    QColor, QFont, QIcon, QPainter, QPen, QPixmap, QShortcut, QKeySequence,
-    QDesktopServices, QTextOption,
+    QColor, QFont, QIcon, QPainter, QPen, QPixmap, QShortcut, QKeySequence, QDesktopServices,
 )
 from PySide6.QtWidgets import (
-    QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-    QLineEdit, QComboBox, QCheckBox, QTreeWidget, QTreeWidgetItem, QSplitter, QFrame,
-    QFormLayout, QMessageBox, QDialog, QTableWidget, QTableWidgetItem, QHeaderView,
-    QAbstractItemView, QFileDialog, QProgressBar, QStyle, QScrollArea, QTextEdit,
-    QSizePolicy, QLayout,
+    QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
+    QLineEdit, QFrame, QFormLayout, QMessageBox, QDialog,
+    QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView, QFileDialog,
+    QProgressBar, QScrollArea, QSizePolicy, QLayout, QMenu, QSystemTrayIcon,
 )
 
-from . import core
+from . import APP_NAME, core, processes
+from .exit_dialog import ExitDialog
+from .instance import activate_existing, single_instance
+from .sidebar import populate_tree, search_key, timestamp
+from .widgets import (
+    CANVAS_TOP, ROLE, STYLE, Combo, ElidedLabel, PathDisplay, ProviderPicker, SelectAllBox, SessionTree, Switch,
+    button, glyph, label,
+)
+
+MAX_WIDGET_SIZE = 16_777_215  # Qt's unrestricted widget dimension (QWIDGETSIZE_MAX).
 
 
-STYLE = """
-QWidget { font-family: 'Microsoft YaHei UI', 'Segoe UI'; font-size: 14px; font-weight: normal; color: #172a32; }
-QMainWindow, QDialog { background: #f3f6f6; }
-QLabel { background: transparent; }
-QLabel#title { font-size: 25px; font-weight: 700; }
-QLabel#subtitle, QLabel#muted { color: #52666e; }
-QLabel#section { font-size: 16px; font-weight: bold; }
-QLabel#banner { background: #fff4de; color: #714b09; border: 1px solid #eedcb6; border-radius: 7px; padding: 10px 14px; }
-QFrame#card { background: #ffffff; border: 1px solid #dce5e6; border-radius: 9px; }
-QPushButton { background: #ffffff; border: 1px solid #b9cacc; border-radius: 6px; padding: 8px 14px; min-height: 22px; font-weight: normal; }
-QPushButton:hover { background: #eaf3f2; border-color: #699992; }
-QPushButton:pressed { background: #dbece9; }
-QPushButton#primary { background: #126957; border-color: #126957; color: white; font-weight: bold; }
-QPushButton#primary:hover { background: #0c5142; }
-QPushButton:disabled { background: #edf1f1; border-color: #dce3e4; color: #89999e; }
-QPushButton#primary:disabled { background: #edf1f1; border-color: #dce3e4; color: #64767c; }
-QPushButton:focus, QLineEdit:focus, QComboBox:focus, QTreeWidget:focus { border: 2px solid #16846d; }
-QLineEdit, QComboBox { border: 1px solid #b9cacc; border-radius: 5px; background: white; padding: 7px 9px; min-height: 21px; }
-QTreeWidget, QTableWidget { border: none; background: white; alternate-background-color: #f7f9f9; outline: none; }
-QTreeWidget::item { min-height: 35px; padding: 2px 4px; }
-QTreeWidget::item:selected, QTableWidget::item:selected { background: #dcefe9; color: #153e33; }
-QTreeWidget::item:hover { background: #eef6f3; }
-QHeaderView::section { background: #f6f9f9; color: #52666e; border: none; border-bottom: 1px solid #e2e9e9; padding: 9px 7px; text-align: left; }
-QCheckBox { spacing: 6px; }
-QCheckBox::indicator { width: 16px; height: 16px; }
-QSplitter::handle { background: transparent; width: 14px; }
-QProgressBar { max-height: 3px; border: none; background: #e4eceb; }
-QProgressBar::chunk { background: #16846d; }
-QToolTip { background: #172a32; color: white; border: none; padding: 6px; }
-"""
+def rule():
+    line = QFrame()
+    line.setObjectName("rule")
+    return line
+
+
+def card():
+    frame = QFrame()
+    frame.setObjectName("card")
+    layout = QVBoxLayout(frame)
+    layout.setContentsMargins(14, 12, 14, 12)
+    layout.setSpacing(8)
+    heading = QHBoxLayout()
+    heading.setSpacing(6)
+    layout.addLayout(heading)
+    return frame, layout, heading
+
+
+def card_title(heading, title, icon, color, tint):
+    mark = label("")
+    mark.setFixedSize(24, 24)
+    mark.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    mark.setStyleSheet(f"background: {tint}; border-radius: 7px;")
+    mark.setPixmap(glyph(icon, color).pixmap(16, 16))
+    heading.addWidget(mark)
+    heading.addWidget(label(title, "section"))
+    heading.addStretch()
 
 
 def app_icon(size=128):
@@ -79,6 +82,8 @@ def app_icon(size=128):
 
 
 def configure_app(app):
+    app.setApplicationName(APP_NAME)
+    app.setApplicationDisplayName(APP_NAME)
     font = QFont("Microsoft YaHei UI")
     font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias | QFont.StyleStrategy.PreferQuality)
     app.setFont(font)
@@ -87,89 +92,25 @@ def configure_app(app):
     app.setWindowIcon(app_icon())
 
 
-def label(text, name=None):
-    w = QLabel(text)
-    if name:
-        w.setObjectName(name)
-    return w
+def style_window_frame(window):
+    """Tint the native Windows 11 frame without replacing its non-client controls."""
+    if QApplication.platformName() != "windows" or sys.getwindowsversion().build < 22000:
+        return
+    import ctypes
 
-
-def button(text, callback, primary=False):
-    w = QPushButton(text)
-    w.setCursor(Qt.CursorShape.PointingHandCursor)
-    if primary:
-        w.setObjectName("primary")
-    w.clicked.connect(callback)
-    return w
-
-
-class PathDisplay(QTextEdit):
-    """Selectable label-like path display that wraps long tokens without altering them."""
-
-    def __init__(self, text=""):
-        super().__init__()
-        self.setReadOnly(True)
-        self.setFrameShape(QFrame.Shape.NoFrame)
-        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.setLineWrapMode(QTextEdit.LineWrapMode.WidgetWidth)
-        self.setTabChangesFocus(True)
-        self.document().setDocumentMargin(0)
-        option = self.document().defaultTextOption()
-        option.setWrapMode(QTextOption.WrapMode.WrapAnywhere)
-        self.document().setDefaultTextOption(option)
-        self.setStyleSheet("QTextEdit { background: transparent; border: none; padding: 0; }")
-        policy = QSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        policy.setHeightForWidth(True)
-        self.setSizePolicy(policy)
-        self._height_timer = QTimer(self)
-        self._height_timer.setSingleShot(True)
-        self._height_timer.timeout.connect(self._sync_height)
-        self.setText(text)
-
-    def text(self):
-        return self.toPlainText()
-
-    def setText(self, text):
-        self.setPlainText(str(text))
-        self.moveCursor(self.textCursor().MoveOperation.Start)
-        self.updateGeometry()
-        # Session selection happens after layout, so resize immediately for the
-        # current width. Keep the queued pass for any layout change this causes.
-        self._sync_height()
-        self._schedule_height_sync()
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        self._schedule_height_sync()
-
-    def _schedule_height_sync(self):
-        self._height_timer.start(0)
-
-    def heightForWidth(self, width):
-        flags = Qt.TextFlag.TextWrapAnywhere | Qt.TextFlag.TextExpandTabs
-        bounds = self.fontMetrics().boundingRect(
-            QRect(0, 0, max(1, width), 100000), flags, self.text()
-        )
-        return max(self.fontMetrics().lineSpacing(), bounds.height()) + 2
-
-    def sizeHint(self):
-        return QSize(0, self.heightForWidth(max(240, self.width())))
-
-    def minimumSizeHint(self):
-        return QSize(0, self.heightForWidth(max(1, self.width())))
-
-    def _sync_height(self):
-        height = self.heightForWidth(max(1, self.width()))
-        if self.minimumHeight() == height and self.maximumHeight() == height:
-            return
-        self.setMinimumHeight(height)
-        self.setMaximumHeight(height)
-        self.updateGeometry()
-        layout = self.parentWidget().layout() if self.parentWidget() else None
-        if layout:
-            layout.invalidate()
-            layout.activate()
+    # DWM takes COLORREF values (0x00bbggrr). Unsupported attributes are ignored.
+    set_attribute = ctypes.WinDLL("dwmapi.dll").DwmSetWindowAttribute
+    set_attribute.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_uint]
+    hwnd = window.winId()
+    colors = {
+        34: "#c9d5e6",  # DWMWA_BORDER_COLOR
+        35: CANVAS_TOP,  # DWMWA_CAPTION_COLOR
+        36: "#24344f",  # DWMWA_TEXT_COLOR
+    }
+    for attribute, color in colors.items():
+        r, g, b, _ = QColor(color).getRgb()
+        value = ctypes.c_uint32(r | (g << 8) | (b << 16))
+        set_attribute(hwnd, attribute, ctypes.byref(value), ctypes.sizeof(value))
 
 
 class Worker(QThread):
@@ -186,190 +127,474 @@ class Worker(QThread):
             self.error = str(e)
 
 
+class DetailScroll(QScrollArea):
+    """On tall windows, stop growing as soon as the wrapped fields fit."""
+
+    def sizeHint(self):
+        return self.widget().sizeHint() if self.widget() else super().sizeHint()
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Type.LayoutRequest and obj is self.widget():
+            self.updateGeometry()
+        return super().eventFilter(obj, event)
+
+
 class MainWindow(QMainWindow):
     def __init__(self, home=None, autoload=True, persist_settings=True):
         super().__init__()
         self.home = core.home_path(home)
         self.settings = QSettings("LocalTools", "CodexProviderSwitcher")
         self.persist_settings = persist_settings
-        self.setWindowTitle("Codex 会话 Provider 切换工具")
+        self.tray = None
+        self.setWindowTitle(APP_NAME)
         self.setWindowIcon(app_icon())
-        self.resize(1240, 900)
-        self.setMinimumSize(1000, 680)
+        self.setMinimumSize(500, 560)
+        self.resize(1000, min(680, self.screen().availableGeometry().height() - 64))
         self.worker = None
         self.data = {"threads": [], "projects": [], "providers": []}
         self.checked = set()
+        self.filtered_ids = set()
+        self.project_checks = {}
+        self.folder_expansion = {}
+        self.full_projects = set()
+        self.active_scope = "all"
+        self.last_session = {}
+        self.search_text = {}
+        self.filtering = False
         self.items = {}
         self.rows = {}
         self.pending_ops = []
         self.last_result = None
         self.build_ui()
-        QShortcut(QKeySequence("Ctrl+F"), self, self.search.setFocus)
+        QShortcut(QKeySequence("Ctrl+F"), self, self.focus_search)
         QShortcut(QKeySequence("F5"), self, self.refresh)
-        QShortcut(QKeySequence("Ctrl+C"), self.tree, self.copy_id)
-        saved = self.settings.value("geometry") if persist_settings else None
+        copy_shortcut = QShortcut(QKeySequence("Ctrl+C"), self.tree, self.copy_id)
+        copy_shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
+        select_shortcut = QShortcut(QKeySequence("Ctrl+A"), self.tree, self.select_filtered)
+        select_shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
+        select_shortcut.setAutoRepeat(False)
+        # Start the smaller layout at its designed size once, then remember user resizes.
+        saved = self.settings.value("compactGeometry") if persist_settings else None
         if saved:
             self.restoreGeometry(saved)
         if autoload:
             QTimer.singleShot(0, self.refresh)
 
+    def enable_tray(self):
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            return
+        self.tray = QSystemTrayIcon(self.windowIcon(), self)
+        self.tray.setToolTip(APP_NAME)
+        menu = QMenu(self)
+        menu.setObjectName("trayMenu")
+        show = menu.addAction("打开主窗口")
+        show.triggered.connect(self.restore_window)
+        menu.setDefaultAction(show)
+        self.close_to_tray = menu.addAction("关闭时收起到托盘")
+        self.close_to_tray.setCheckable(True)
+        self.close_to_tray.setChecked(self.settings.value("closeToTray", True, type=bool))
+        self.close_to_tray.toggled.connect(lambda enabled: self.settings.setValue("closeToTray", enabled))
+        menu.addSeparator()
+        quit_action = menu.addAction(f"退出 {APP_NAME}")
+        quit_action.setShortcut(QKeySequence("Ctrl+Q"))
+        quit_action.setAutoRepeat(False)
+        quit_action.triggered.connect(self.quit_switcher)
+        self.addAction(quit_action)
+        self.tray.setContextMenu(menu)
+        self.tray.activated.connect(self.tray_activated)
+        self.tray.messageClicked.connect(self.restore_window)
+        self.tray.show()
+
+    def tray_activated(self, reason):
+        if reason in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick):
+            self.restore_window()
+
+    def restore_window(self):
+        was_hidden = self.isHidden()
+        activate_existing(self)
+        if was_hidden:
+            self.refresh()
+
+    def quit_switcher(self):
+        if QApplication.activeModalWidget() is not None:
+            activate_existing(self)
+            return
+        if self.worker:
+            self.close()  # Use the same busy guard as the title bar.
+            return
+        self.tray.hide()
+        if self.isHidden():
+            # A hidden window cannot emit lastWindowClosed.
+            QApplication.quit()
+        else:
+            self.close()
+
     def build_ui(self):
         root = QWidget()
+        root.setObjectName("canvas")
         self.setCentralWidget(root)
-        layout = QVBoxLayout(root)
-        layout.setContentsMargins(26, 23, 26, 18)
-        layout.setSpacing(15)
-        header = QHBoxLayout()
-        titles = QVBoxLayout()
-        titles.setSpacing(5)
-        titles.addWidget(label("会话 Provider", "title"))
-        titles.addWidget(label("查找已有任务，选择它下一次请求使用的通道。", "subtitle"))
-        header.addLayout(titles)
-        header.addStretch()
-        self.home_button = button("数据目录", self.choose_home)
-        self.restore_button = button("备份与恢复", self.show_operations)
-        self.refresh_button = button("刷新", self.refresh)
-        for w in (self.home_button, self.restore_button, self.refresh_button):
-            header.addWidget(w)
-        layout.addLayout(header)
-        self.banner = label("正在读取本地会话…", "banner")
-        self.banner.setWordWrap(True)
-        layout.addWidget(self.banner)
-        split = QSplitter()
-        left = QFrame()
-        left.setObjectName("card")
-        lv = QVBoxLayout(left)
-        lv.setContentsMargins(16, 16, 16, 12)
-        lv.setSpacing(12)
-        self.search = QLineEdit()
-        self.search.setPlaceholderText("搜索名称、任务 ID 或项目路径    Ctrl+F")
-        self.search.setClearButtonEnabled(True)
-        self.search.setAccessibleName("搜索会话")
-        self.search.textChanged.connect(self.render_tree)
-        lv.addWidget(self.search)
-        filters = QHBoxLayout()
-        self.provider_filter = QComboBox()
-        self.provider_filter.setAccessibleName("按当前 Provider 筛选")
-        self.provider_filter.addItem("所有 Provider", "")
-        self.provider_filter.currentIndexChanged.connect(self.render_tree)
-        self.archived = QCheckBox("归档会话")
-        self.agents = QCheckBox("代理子会话")
-        self.archived.toggled.connect(self.render_tree)
-        self.agents.toggled.connect(self.render_tree)
-        filters.addWidget(self.provider_filter, 1)
-        filters.addWidget(self.archived)
-        filters.addWidget(self.agents)
-        lv.addLayout(filters)
-        self.tree = QTreeWidget()
-        self.tree.setHeaderLabels(["项目 / 会话", "Provider", "状态"])
-        self.tree.setAccessibleName("项目与会话树，空格勾选当前会话")
-        self.tree.setColumnWidth(0, 350)
-        self.tree.setColumnWidth(1, 82)
-        self.tree.setColumnWidth(2, 95)
-        self.tree.header().setStretchLastSection(False)
-        self.tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        self.tree.setUniformRowHeights(True)
-        self.tree.setAlternatingRowColors(True)
-        self.tree.itemChanged.connect(self.on_checked)
-        self.tree.currentItemChanged.connect(self.on_current)
-        lv.addWidget(self.tree, 1)
-        self.tree_count = label("", "muted")
-        lv.addWidget(self.tree_count)
-        split.addWidget(left)
-        right = QWidget()
-        rv = QVBoxLayout(right)
-        rv.setContentsMargins(0, 0, 0, 0)
-        rv.setSpacing(14)
-        detail = QFrame()
-        detail.setObjectName("card")
-        dv = QVBoxLayout(detail)
-        dv.setContentsMargins(20, 18, 20, 18)
-        dv.addWidget(label("会话详情", "section"))
-        self.detail_title = label("选择一个会话查看详情")
-        self.detail_title.setWordWrap(True)
-        self.detail_title.setStyleSheet("font-size: 18px; font-weight: bold; padding: 9px 0;")
-        self.detail_title.setTextFormat(Qt.TextFormat.PlainText)
-        dv.addWidget(self.detail_title)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        fields_widget = QWidget()
-        fields_widget.setStyleSheet("background: white;")
-        form = QFormLayout(fields_widget)
-        form.setContentsMargins(0, 5, 0, 5)
-        form.setVerticalSpacing(9)
-        form.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
-        form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
-        self.fields = {}
-        for key, title in [("id", "任务 ID"), ("provider", "Provider"), ("model", "模型"),
-                           ("project_name", "所属项目"), ("cwd", "工作目录"),
-                           ("rollout_path", "会话文件"), ("updated", "最近更新"),
-                           ("state", "会话状态"), ("check", "文件检查")]:
-            if key in {"cwd", "rollout_path"}:
-                w = PathDisplay("—")
-                w.setAccessibleName(title)
-            else:
-                w = label("—")
-                w.setTextFormat(Qt.TextFormat.PlainText)
-                w.setWordWrap(True)
-                w.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-                w.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            if key == "id":
-                w.setStyleSheet("font-family: Consolas; font-size: 13px;")
-            form.addRow(label(title, "muted"), w)
-            self.fields[key] = w
-        scroll.setWidget(fields_widget)
-        dv.addWidget(scroll, 1)
-        actions = QHBoxLayout()
-        self.copy_button = button("复制任务 ID", self.copy_id)
-        self.check_button = button("完整检查", self.inspect_current)
-        self.copy_button.setEnabled(False)
-        self.check_button.setEnabled(False)
-        actions.addWidget(self.copy_button)
-        actions.addWidget(self.check_button)
-        dv.addLayout(actions)
-        rv.addWidget(detail, 1)
-        control = QFrame()
-        control.setObjectName("card")
-        cv = QVBoxLayout(control)
-        cv.setContentsMargins(20, 18, 20, 18)
-        cv.setSpacing(12)
-        cv.addWidget(label("切换选中的会话", "section"))
-        selection = QHBoxLayout()
-        self.selection_label = label("已勾选 0 个会话", "muted")
-        selection.addWidget(self.selection_label)
-        selection.addStretch()
-        self.clear_button = button("清空", self.clear_selection)
-        selection.addWidget(self.clear_button)
-        cv.addLayout(selection)
-        cv.addWidget(label("目标 Provider", "muted"))
-        self.target = QComboBox()
-        self.target.setAccessibleName("目标 Provider")
-        cv.addWidget(self.target)
-        note = label("保留当前模型。选择父会话不会自动修改子会话。", "muted")
-        note.setWordWrap(True)
-        cv.addWidget(note)
-        self.preview_button = button("查看变更清单", self.make_preview, True)
-        self.preview_button.setEnabled(False)
-        cv.addWidget(self.preview_button)
-        rv.addWidget(control)
-        split.addWidget(right)
-        split.setSizes([710, 430])
-        layout.addWidget(split, 1)
+        self.page = QVBoxLayout(root)
+        self.page.setSpacing(10)
+
+        self.tabs = QFrame()
+        self.tabs.setObjectName("tabs")
+        bar = QHBoxLayout(self.tabs)
+        bar.setContentsMargins(3, 3, 3, 3)
+        self.list_tab = button("会话列表", self.change_page, kind="tab")
+        self.detail_tab = button("会话详情", self.change_page, kind="tab")
+        for tab in (self.list_tab, self.detail_tab):
+            tab.setCheckable(True)
+            tab.setAutoExclusive(True)
+            bar.addWidget(tab)
+        self.list_tab.setChecked(True)
+        self.page.addWidget(self.tabs)
+        self.workspace = QGridLayout()
+        self.workspace.setSpacing(12)
+        self.page.addLayout(self.workspace, 1)
+        self.build_browser()
+        self.build_detail()
+        self.build_switcher()
+
         self.progress = QProgressBar()
         self.progress.setRange(0, 0)
         self.progress.hide()
-        layout.addWidget(self.progress)
-        self.status = label(str(self.home), "muted")
-        self.status.setTextFormat(Qt.TextFormat.PlainText)
+        self.page.addWidget(self.progress)
+        footer = QHBoxLayout()
+        footer.setSpacing(10)
+        toolbar = QFrame()
+        toolbar.setObjectName("tools")
+        actions = QHBoxLayout(toolbar)
+        actions.setContentsMargins(2, 2, 2, 2)
+        actions.setSpacing(2)
+        self.home_button = button("数据目录", self.choose_home, kind="tool", icon="folder")
+        self.restore_button = button("备份与恢复", self.show_operations, kind="tool", icon="history")
+        self.refresh_button = button("刷新", self.refresh, kind="tool", icon="refresh")
+        self.tools = (self.home_button, self.restore_button, self.refresh_button)
+        for tool in self.tools:
+            tool.setAccessibleName(tool.text())
+            tool.setToolTip(tool.text())
+            actions.addWidget(tool)
+        self.refresh_button.setToolTip("刷新  (F5)")
+        footer.addWidget(toolbar, 0, Qt.AlignmentFlag.AlignLeft)
+        self.status = label(str(self.home), "status")
+        self.status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        layout.addWidget(self.status)
+        self.status.setToolTip(str(self.home))
+        footer.addWidget(self.status, 1)
+        footer.addStretch()
+        self.banner = label("正在读取本地会话…", "banner")
+        self.banner.setWordWrap(True)
+        footer.addWidget(self.banner)
+        self.exit_button = button("退出 Codex…", self.request_exit, kind="quitCodex")
+        self.exit_button.setIcon(glyph("power", "#97510b"))
+        self.exit_button.setToolTip("退出 Codex、CLI 和扩展后端  (Ctrl+Shift+Q)")
+        self.exit_button.setAccessibleName("退出 Codex、CLI 和扩展后端")
+        self.exit_button.hide()
+        footer.addWidget(self.exit_button, 0, Qt.AlignmentFlag.AlignRight)
+        self.exit_shortcut = QShortcut(QKeySequence("Ctrl+Shift+Q"), self, self.request_exit)
+        self.exit_shortcut.setAutoRepeat(False)
+        self.exit_shortcut.setEnabled(False)
+        self.page.addLayout(footer)
+        self.compact = None
+        self.adapt_layout()
 
-    def run_job(self, text, fn, callback):
+    def build_browser(self):
+        self.browser, lv, heading = card()
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("搜索会话、项目、路径或任务 ID    Ctrl+F")
+        self.search.addAction(glyph("search", "#758299"), QLineEdit.ActionPosition.LeadingPosition)
+        self.search.setClearButtonEnabled(True)
+        self.search.setAccessibleName("搜索会话")
+        self.search_timer = QTimer(self)
+        self.search_timer.setSingleShot(True)
+        self.search_timer.setInterval(120)
+        self.search_timer.timeout.connect(self.render_tree)
+        self.search.textChanged.connect(self.search_changed)
+        self.search.returnPressed.connect(self.focus_results)
+        heading.addWidget(self.search, 1)
+        self.select_all = SelectAllBox()
+        self.select_all.clicked.connect(lambda: self.select_filtered(toggle=True))
+        heading.addWidget(self.select_all)
+        filters = QHBoxLayout()
+        filters.setContentsMargins(0, 0, 0, 0)
+        filters.setSpacing(6)
+        self.provider_filter = Combo("按当前服务商筛选")
+        self.provider_filter.addItem("所有服务商", "")
+        self.provider_filter.currentIndexChanged.connect(self.render_tree)
+        self.archived = Switch("含归档")
+        self.agents = Switch("含子会话")
+        self.hide_missing = Switch("隐藏缺失")
+        self.hide_missing.setAccessibleName("隐藏会话文件缺失的会话")
+        if self.persist_settings:
+            self.hide_missing.setChecked(self.settings.value("hideMissing", False, type=bool))
+        filters.addWidget(self.provider_filter, 1)
+        for toggle in (self.archived, self.agents, self.hide_missing):
+            toggle.toggled.connect(self.render_tree)
+            toggle.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
+            filters.addWidget(toggle)
+        lv.addLayout(filters)
+        scopes = QFrame()
+        scopes.setObjectName("scope")
+        bar = QHBoxLayout(scopes)
+        bar.setContentsMargins(3, 3, 3, 3)
+        bar.setSpacing(2)
+        self.scopes = {}
+        for key, title in (("all", "全部"), ("project", "项目"), ("chat", "聊天")):
+            tab = button(title, self.render_tree, kind="tab")
+            tab.setAccessibleName(title)
+            tab.setCheckable(True)
+            tab.setAutoExclusive(True)
+            bar.addWidget(tab, 1)
+            self.scopes[key] = tab
+        self.scopes["all"].setChecked(True)
+        lv.addWidget(scopes)
+        self.tree = SessionTree()
+        self.tree.itemChanged.connect(self.on_checked)
+        self.tree.range_requested.connect(lambda items: self.set_checks({i.data(0, ROLE) for i in items}, True))
+        self.tree.project_requested.connect(self.toggle_project)
+        self.tree.clear_requested.connect(self.clear_selection)
+        self.tree.currentItemChanged.connect(self.on_current)
+        self.tree.itemDoubleClicked.connect(self.open_details)
+        self.tree.itemExpanded.connect(self.remember_folder)
+        self.tree.itemCollapsed.connect(self.remember_folder)
+        self.tree.more_requested.connect(self.show_more)
+        lv.addWidget(self.tree, 1)
+        self.empty = QWidget()
+        message = QVBoxLayout(self.empty)
+        message.addStretch()
+        self.empty_title = label("没有匹配的会话", "muted")
+        message.addWidget(self.empty_title, 0, Qt.AlignmentFlag.AlignCenter)
+        self.reset_button = button("查看全部会话", self.reset_filters, kind="link")
+        message.addWidget(self.reset_button, 0, Qt.AlignmentFlag.AlignCenter)
+        message.addStretch()
+        self.empty.hide()
+        lv.addWidget(self.empty, 1)
+
+    def reset_filters(self, *, keep_missing=False):
+        controls = (self.provider_filter, self.archived, self.agents, self.hide_missing, self.search)
+        for w in controls:
+            w.blockSignals(True)
+        self.provider_filter.setCurrentIndex(0)
+        for toggle in (self.archived, self.agents, self.hide_missing):
+            if toggle is not self.hide_missing or not keep_missing:
+                toggle.setChecked(False)
+                toggle.animate(False)
+        self.search.clear()
+        for w in controls:
+            w.blockSignals(False)
+        self.scopes["all"].setChecked(True)
+        self.render_tree()
+
+    def build_detail(self):
+        self.detail, dv, heading = card()
+        card_title(heading, "会话详情", "info", "#7455d5", "#efeaff")
+        self.more_button = button("更多详情", self.sync_detail, kind="link", icon="down")
+        self.more_button.setCheckable(True)
+        heading.addWidget(self.more_button)
+        self.no_detail = label("选择一个会话查看详情", "muted")
+        self.no_detail.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        dv.addWidget(self.no_detail, 1)
+        self.scroll = DetailScroll()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        fields_widget = QWidget()
+        self.detail_form = form = QFormLayout(fields_widget)
+        form.setContentsMargins(1, 2, 1, 2)
+        form.setVerticalSpacing(5)
+        form.setHorizontalSpacing(10)
+        form.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        self.detail_title = ElidedLabel("context")
+        form.addRow(self.detail_title)
+        self.fields = {}
+        for key, title in [("model", "模型"), ("project_name", "所属项目"), ("updated", "最近更新"),
+                           ("provider", "服务商"), ("state", "会话状态"), ("check", "文件检查"),
+                           ("id", "任务 ID"), ("cwd", "工作目录"), ("rollout_path", "会话文件")]:
+            if key == "provider":
+                self.extra_start = form.rowCount()
+                form.addRow(rule())
+            if key in {"id", "cwd", "rollout_path"}:
+                w = PathDisplay("—")
+            elif key in {"state", "check"}:
+                w = label("—")
+                w.setWordWrap(True)
+                w.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+                w.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            else:
+                w = ElidedLabel("value")
+            w.setAccessibleName(title)
+            if key == "id":
+                w.setStyleSheet("background: transparent; border: none; font-family: Consolas; font-size: 12px;")
+            elif key in {"cwd", "rollout_path"}:
+                w.setStyleSheet("background: transparent; border: none; font-size: 13px;")
+            form.addRow(label(title, "muted"), w)
+            self.fields[key] = w
+        self.scroll.setWidget(fields_widget)
+        self.scroll.hide()
+        dv.addWidget(self.scroll, 1)
+        self.actions = QWidget()
+        actions = QHBoxLayout(self.actions)
+        actions.setContentsMargins(0, 0, 0, 0)
+        actions.setSpacing(6)
+        self.copy_button = button("复制任务 ID", self.copy_id, kind="link", icon="copy")
+        self.copy_button.setToolTip("复制任务 ID  (Ctrl+C)")
+        self.copy_button.setMinimumWidth(self.copy_button.sizeHint().width())
+        self.copy_timer = QTimer(self)
+        self.copy_timer.setSingleShot(True)
+        self.copy_timer.timeout.connect(self.reset_copy_button)
+        self.check_button = button("完整检查", self.inspect_current, kind="link", icon="check")
+        for action in (self.copy_button, self.check_button):
+            action.setEnabled(False)
+            actions.addWidget(action)
+        actions.addStretch()
+        dv.addWidget(self.actions)
+
+    def sync_detail(self):
+        has_row = self.current_row() is not None
+        expanded = self.compact or self.more_button.isChecked()
+        self.more_button.setVisible(has_row and not self.compact)
+        self.more_button.setText("收起详情" if expanded else "更多详情")
+        self.more_button.setIcon(glyph("up" if expanded else "down"))
+        self.actions.setVisible(has_row)
+        self.scroll.setVisible(has_row)
+        self.no_detail.setVisible(not has_row)
+        form = self.detail_form
+        form.setRowVisible(self.detail_title, bool(self.checked))
+        for i in range(self.extra_start, form.rowCount()):
+            form.setRowVisible(i, expanded)
+        # Only expanded details need to scroll. Let the list use the full height
+        # without stretching the small summary to the bottom of a tall window.
+        self.scroll.setMinimumHeight(72 if expanded else form.sizeHint().height())
+        self.scroll.updateGeometry()
+        self.scroll.verticalScrollBar().setValue(0)
+
+    def build_switcher(self):
+        self.control, cv, heading = card()
+        card_title(heading, "切换服务商", "swap", "#007d78", "#dcf7f2")
+        self.provider_search = QLineEdit()
+        self.provider_search.setPlaceholderText("搜索服务商")
+        self.provider_search.setAccessibleName("搜索目标服务商名称或 ID")
+        self.provider_search.addAction(glyph("search", "#758299"), QLineEdit.ActionPosition.LeadingPosition)
+        self.provider_search.setClearButtonEnabled(True)
+        self.provider_search.setMaximumWidth(165)
+        self.provider_search.hide()
+        heading.addWidget(self.provider_search)
+        context = QHBoxLayout()
+        self.selection_label = ElidedLabel("context")
+        context.addWidget(self.selection_label, 1)
+        self.clear_button = button("清空勾选", self.clear_selection, kind="link")
+        self.clear_button.setToolTip("清空所有勾选，包括被筛选隐藏的会话（列表中按 Esc）")
+        self.clear_button.hide()
+        context.addWidget(self.clear_button)
+        self.current_provider = ElidedLabel("muted")
+        self.current_provider.setMaximumWidth(160)
+        context.addWidget(self.current_provider)
+        cv.addLayout(context)
+        self.target = ProviderPicker()
+        self.target.requested.connect(self.make_preview)
+        self.provider_search.textChanged.connect(self.filter_providers)
+        self.provider_search.returnPressed.connect(self.target.setFocus)
+        cv.addWidget(self.target)
+        self.no_providers = label("", "muted")
+        self.no_providers.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.no_providers.setWordWrap(True)
+        self.no_providers.hide()
+        cv.addWidget(self.no_providers)
+        self.only_current = label("在 config.toml 添加其他服务商后，按 F5 刷新。", "muted")
+        self.only_current.setWordWrap(True)
+        self.only_current.hide()
+        cv.addWidget(self.only_current)
+
+    def filter_providers(self, query):
+        self.target.filter_names(query)
+        found = any(not item.isHidden() for item in self.target.providers.values())
+        self.target.setVisible(found)
+        self.no_providers.setVisible(not found)
+        self.no_providers.setText("没有匹配的服务商" if query else "没有可用的服务商")
+        self.no_providers.setFixedHeight(self.target.height())
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        style_window_frame(self)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "compact"):
+            self.adapt_layout()
+
+    def adapt_layout(self):
+        compact = self.width() < 850
+        if self.compact == compact:
+            return
+        self.compact = compact
+        margin = 10 if compact else 14
+        self.page.setContentsMargins(margin, 7, margin, 9)
+        self.workspace.setSpacing(8 if compact else 12)
+        self.tabs.setVisible(compact)
+        self.status.setVisible(not compact or bool(self.worker))
+        for panel in (self.detail, self.control):
+            panel.setMinimumWidth(0 if compact else 340)
+            panel.setMaximumWidth(MAX_WIDGET_SIZE if compact else 404)
+        self.target.compact = compact
+        self.target.fit_rows()
+        self.no_providers.setFixedHeight(self.target.height())
+        for tool in self.tools:
+            tool.setText("" if compact else tool.accessibleName())
+        if not self.worker and "running" in self.data:
+            self.update_banner()
+        for widget in (self.browser, self.detail, self.control):
+            self.workspace.removeWidget(widget)
+        self.workspace.setColumnStretch(0, 63)
+        self.workspace.setColumnStretch(1, 0 if compact else 37)
+        self.workspace.setRowStretch(0, int(compact))
+        self.workspace.setRowStretch(1, int(not compact))
+        self.workspace.addWidget(self.browser, 0, 0, 1 if compact else 2, 1)
+        self.workspace.addWidget(self.detail, int(not compact), int(not compact),
+                                 Qt.AlignmentFlag(0) if compact else Qt.AlignmentFlag.AlignTop)
+        self.workspace.addWidget(self.control, int(compact), int(not compact))
+        self.update_selection()
+        self.change_page()
+        self.sync_detail()
+
+    def change_page(self):
+        self.browser.setVisible(not self.compact or self.list_tab.isChecked())
+        self.detail.setVisible(not self.compact or self.detail_tab.isChecked())
+
+    def open_details(self, item, column):
+        if self.compact and item.data(0, ROLE):
+            self.detail_tab.click()
+
+    def focus_search(self):
+        if self.compact:
+            self.list_tab.click()
+        self.search.setFocus()
+        self.search.selectAll()
+
+    def focus_results(self):
+        if self.search_timer.isActive():
+            self.render_tree()
+        if self.tree.isVisible():
+            self.tree.setFocus()
+
+    def search_changed(self):
+        if len(self.rows) >= 250 and self.search.text():
+            self.search_timer.start()
+        else:
+            self.render_tree()
+
+    def run_job(self, text, fn, callback, *, process_job=False):
         if self.worker:
             return
+        self.tree.dismiss_preview()
+        if self.search_timer.isActive():
+            self.render_tree()
         self.status.setText(text)
         self.progress.show()
+        self.status.show()
+        self.banner.hide()
+        self.exit_button.hide()
+        self.exit_shortcut.setEnabled(False)
         self.centralWidget().setEnabled(False)
         w = Worker(fn, self)
         self.worker = w
@@ -378,12 +603,16 @@ class MainWindow(QMainWindow):
             self.worker = None
             self.centralWidget().setEnabled(True)
             self.progress.hide()
+            self.status.setVisible(not self.compact)
+            self.banner.show()
+            self.update_banner()
             self.update_selection()
             self.status.setText(str(self.home))
             if w.error:
                 self.pending_ops = core.pending(self.home)
-                if self.pending_ops:
-                    self.banner.setText("存在未完成操作，请打开“备份与恢复”处理后再继续切换。")
+                if process_job:
+                    self.data.update(running=[], process_error="无法确认进程状态，请刷新后重试。")
+                self.update_banner()
                 self.update_selection()
                 QMessageBox.warning(self, "操作未完成", w.error)
             else:
@@ -406,126 +635,246 @@ class MainWindow(QMainWindow):
             return data
         self.run_job("正在读取项目与会话…", load, self.loaded)
 
+    def update_banner(self):
+        running = self.data.get("running")
+        error = self.data.get("process_error")
+        can_exit = bool(running and not error and not self.worker)
+        self.exit_button.setVisible(can_exit)
+        self.exit_shortcut.setEnabled(can_exit)
+        if self.pending_ops:
+            self.banner.setText(f"有 {len(self.pending_ops)} 个未完成操作，请先打开“备份与恢复”。")
+        elif error:
+            self.banner.setText(error)
+        elif running:
+            self.banner.setText("●  Codex 运行中" if self.compact else "●  Codex 运行中，切换前请退出")
+        elif "running" not in self.data:
+            self.banner.setText("尚未检查进程状态，请刷新。")
+        else:
+            self.banner.setText("●  可离线切换" if self.compact else "●  可离线切换，应用前将自动备份。")
+        attention = self.pending_ops or error or running or "running" not in self.data
+        self.banner.setToolTip("、".join(running) if running else self.banner.text())
+        self.banner.setWordWrap(bool(self.pending_ops or error))
+        self.banner.setStyleSheet("color: #965313;" if attention else "color: #087558;")
+
+    def request_exit(self):
+        if self.worker or not self.exit_shortcut.isEnabled():
+            return
+        self.run_job("正在核对 Codex 进程…", processes.scan, self.review_exit, process_job=True)
+
+    def review_exit(self, inventory, previous=None, forced=False):
+        self.data.update(running=inventory.names, process_error="")
+        self.update_banner()
+        if not inventory.names:
+            self.refresh()
+            return
+        # A second confirmation may only include survivors of the initial review.
+        targets = tuple(t for t in inventory.targets if previous is None or t in previous)
+        if forced or not targets:
+            names = "、".join(inventory.names)
+            QMessageBox.warning(self, "仍有进程在运行",
+                                f"请手动退出 {names} 后按 F5 刷新。\n\n"
+                                "工具会跳过其他用户、权限不足、无法识别或新启动的进程。"
+                                "如果扩展自动重启后端，请先在编辑器中停用 Codex 扩展。")
+            return
+        force = previous is not None or not any(t.kind == processes.DESKTOP for t in targets)
+        excluded = len(inventory.skipped) + len(inventory.targets) - len(targets)
+        dialog = ExitDialog(self, targets, force=force, excluded=excluded)
+        accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        dialog.deleteLater()
+        if accepted:
+            self.run_job("正在结束已确认的进程…" if force else "正在等待 Codex 正常退出…",
+                         lambda: processes.stop(targets, force=force),
+                         lambda remaining: self.review_exit(remaining, targets, force), process_job=True)
+
     def loaded(self, data):
         self.data = data
         self.rows = {r["id"]: r for r in data["threads"]}
-        self.checked.intersection_update(self.rows)
+        had_checks = bool(self.checked)
+        self.checked.intersection_update(tid for tid, r in self.rows.items() if not r["error"])
+        self.search_text = {tid: search_key(row) for tid, row in self.rows.items()}
+        missing = sum(r["error"] == core.MISSING_FILE for r in self.rows.values())
+        self.hide_missing.setToolTip(f"隐藏会话文件缺失的记录（共 {missing} 条），不会删除数据")
+        self.status.setToolTip(str(self.home))
+        self.home_button.setToolTip(f"数据目录  {self.home}")
         self.pending_ops = [o for o in data.get("operations", []) if o["state"] not in core.TERMINAL]
-        if self.pending_ops:
-            self.banner.setText(f"有 {len(self.pending_ops)} 个未完成操作。请先打开“备份与恢复”，处理后才能继续切换。")
-        elif data.get("process_error"):
-            self.banner.setText(data["process_error"])
-        elif data.get("running"):
-            self.banner.setText("Codex 正在运行 · 可以浏览和预览。应用变更前，请完全退出 Codex 及其 CLI / 扩展后端。")
-        else:
-            self.banner.setText("可以离线切换 · 先勾选会话并检查变更清单。完成后，由你重新打开 Codex。")
+        self.update_banner()
         old_filter = self.provider_filter.currentData()
-        old_target = self.target.currentData()
         self.provider_filter.blockSignals(True)
         self.provider_filter.clear()
-        self.provider_filter.addItem("所有 Provider", "")
+        self.provider_filter.addItem("所有服务商", "")
         for p in sorted({r["provider"] for r in data["threads"]}):
             self.provider_filter.addItem(p, p)
         self.provider_filter.setCurrentIndex(max(0, self.provider_filter.findData(old_filter)))
         self.provider_filter.blockSignals(False)
-        self.target.clear()
-        for p in data["providers"]:
-            self.target.addItem(f"{p['name']}  ·  {p['id']}", p["id"])
-        self.target.setCurrentIndex(max(0, self.target.findData(old_target)))
+        self.provider_filter.setToolTip(self.provider_filter.currentText())
+        self.target.populate(data["providers"])
+        self.provider_search.setVisible(self.target.count() > 4)
+        if self.target.count() <= 4:
+            self.provider_search.clear()
+        self.filter_providers(self.provider_search.text())
         self.render_tree()
+        if had_checks and not self.checked:
+            self.tree.setCurrentItem(None)
 
     def render_tree(self, *_):
-        current = self.tree.currentItem()
-        current_id = current.data(0, Qt.ItemDataRole.UserRole) if current else None
-        self.tree.blockSignals(True)
-        self.tree.clear()
-        self.items = {}
+        self.search_timer.stop()
+        previous = self.tree.currentItem()
+        current_id = previous.data(0, ROLE) if previous else None
+        scope = next(key for key, tab in self.scopes.items() if tab.isChecked())
+        if scope != self.active_scope:
+            if current_id:
+                self.last_session[self.active_scope] = current_id
+            current_id = self.last_session.get(scope, current_id)
+            self.active_scope = scope
         query = self.search.text().casefold().strip()
         provider = self.provider_filter.currentData()
-        visible = [r for r in self.data["threads"] if
-                   (self.archived.isChecked() or not r["archived"]) and
-                   (self.agents.isChecked() or not r["is_agent"]) and
-                   (not provider or r["provider"] == provider) and
-                   query in " ".join(str(r[k]) for k in ("id", "name", "cwd", "project_name")).casefold()]
-        groups = {}
-        # Show all projects, including empty ones, when no search/provider filter is active.
-        for p in self.data["projects"]:
-            if not query and not provider or any(r["project_id"] == p["id"] for r in visible):
-                groups[p["id"]] = QTreeWidgetItem(self.tree, [p["name"]])
-        for r in visible:
-            key = r["project_id"] or r["project_name"]
-            if key not in groups:
-                groups[key] = QTreeWidgetItem(self.tree, [r["project_name"]])
-        counts = {}
-        for r in visible:
-            key = r["project_id"] or r["project_name"]
-            counts[key] = counts.get(key, 0) + 1
-            status = r["error"] or ("已归档" if r["archived"] else "代理" if r["is_agent"] else "可检查")
-            title = " ".join(r["name"].split())
-            item = QTreeWidgetItem([title[:100], r["provider"], status])
-            item.setData(0, Qt.ItemDataRole.UserRole, r["id"])
-            item.setToolTip(0, r["name"][:2000] + "\n" + r["id"])
-            item.setToolTip(2, r["error"] or "应用前将核对任务 ID、Provider 和历史索引。")
-            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-            if r["error"]:
-                item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsUserCheckable)
-                item.setForeground(2, QColor("#a04724"))
-                self.checked.discard(r["id"])
-            else:
-                item.setCheckState(0, Qt.CheckState.Checked if r["id"] in self.checked else Qt.CheckState.Unchecked)
-            self.items[r["id"]] = item
-        byid = {r["id"]: r for r in visible}
-        for r in visible:
-            key = r["project_id"] or r["project_name"]
-            parent = r["parent_id"]
-            visited = {r["id"]}
-            cursor = parent
-            cycle = False
-            while cursor in byid:
-                if cursor in visited:
-                    cycle = True
-                    break
-                visited.add(cursor)
-                cursor = byid[cursor]["parent_id"]
-            if parent in self.items and not cycle and byid[parent]["project_id"] == r["project_id"]:
-                self.items[parent].addChild(self.items[r["id"]])
-            else:
-                groups[key].addChild(self.items[r["id"]])
-        for key, group in groups.items():
-            group.setText(0, group.text(0) + f"  ({counts.get(key, 0)})")
-            group.setIcon(0, self.style().standardIcon(QStyle.StandardPixmap.SP_DirIcon))
-            font = group.font(0)
-            font.setBold(True)
-            group.setFont(0, font)
-            group.setExpanded(bool(query) or counts.get(key, 0) > 0)
-        if query or self.agents.isChecked():
-            self.tree.expandAll()
-        self.tree.blockSignals(False)
-        self.tree_count.setText(f"显示 {len(visible)} / {len(self.data['threads'])} 个会话 · 项目节点仅用于分组")
-        self.update_selection()
-        if current_id in self.items:
-            self.tree.setCurrentItem(self.items[current_id])
+        archived, agents = self.archived.isChecked(), self.agents.isChecked()
+        hide_missing = self.hide_missing.isChecked()
+        filtered = [r for r in self.data["threads"] if
+                    (archived or not r["archived"]) and
+                    (agents or not r["is_agent"]) and
+                    (not hide_missing or r["error"] != core.MISSING_FILE) and
+                    (not provider or r["provider"] == provider) and
+                    query in self.search_text[r["id"]]]
+        num_chats = sum(r["project_id"] is None for r in filtered)
+        counts = {"all": len(filtered), "chat": num_chats, "project": len(filtered) - num_chats}
+        for key, tab in self.scopes.items():
+            tab.setText(f"{tab.accessibleName()}  {counts[key]}")
+        visible = [r for r in filtered if scope == "all" or (r["project_id"] is None) == (scope == "chat")]
+        self.filtered_ids = {r["id"] for r in visible if not r["error"]}
+        self.select_all.setEnabled(bool(self.filtered_ids))
+        self.select_all.setText(f"全选 {len(self.filtered_ids)}")
+        self.select_all.setToolTip(
+            f"勾选当前筛选结果中可切换的 {len(self.filtered_ids)} 个会话，包含未展开的会话。\n"
+            "跳过文件缺失等异常记录。取消全选会保留范围外的勾选。\n列表快捷键 Ctrl+A"
+        )
+        self.filtering = bool(query or provider)
+        self.list_tab.setText(f"会话  {len(visible)} / {len(self.rows)}")
+        self.tree.blockSignals(True)
+        try:
+            self.tree.clear()
+            self.items, chosen, has_content, self.project_checks = populate_tree(
+                self.tree, self.data["projects"], visible, self.checked, scope, self.filtering,
+                self.folder_expansion, current_id, self.full_projects, hide_empty=hide_missing,
+            )
+        finally:
+            self.tree.blockSignals(False)
+        self.sync_checks()
+        self.empty.setVisible(not has_content)
+        self.tree.setVisible(has_content)
+        self.empty_title.setText("没有匹配的会话" if self.filtering or hide_missing else "这里还没有会话")
+        self.reset_button.setVisible(scope != "all" or self.filtering or hide_missing)
+        if chosen:
+            self.tree.setCurrentItem(chosen)
         else:
             self.on_current(None)
 
-    def on_checked(self, item, column):
-        tid = item.data(0, Qt.ItemDataRole.UserRole)
-        if not tid or column != 0:
-            return
-        if item.checkState(0) == Qt.CheckState.Checked:
-            self.checked.add(tid)
+    def show_more(self, project_id):
+        scroll = self.tree.verticalScrollBar().value()
+        if project_id in self.full_projects:
+            self.full_projects.remove(project_id)
         else:
-            self.checked.discard(tid)
+            self.full_projects.add(project_id)
+        self.folder_expansion[project_id] = True
+        self.render_tree()
+        self.tree.verticalScrollBar().setValue(scroll)
+
+    def remember_folder(self, item):
+        if item.data(0, ROLE + 2) == "folder" and not self.filtering:
+            self.folder_expansion[item.data(0, ROLE + 3)] = item.isExpanded()
+        if not item.isExpanded():
+            child = self.tree.currentItem()
+            while child:
+                child = child.parent()
+                if child is item:
+                    self.tree.setCurrentItem(item)
+                    break
+
+    def sync_checks(self):
+        def state(ids):
+            if not ids or self.checked.isdisjoint(ids):
+                return Qt.CheckState.Unchecked
+            if ids <= self.checked:
+                return Qt.CheckState.Checked
+            return Qt.CheckState.PartiallyChecked
+
+        self.select_all.setCheckState(state(self.filtered_ids))
+        with QSignalBlocker(self.tree):
+            for folder, ids in self.project_checks.values():
+                folder.setCheckState(0, state(ids))
+
+    def select_filtered(self, *, toggle=False):
+        if self.search_timer.isActive():
+            self.render_tree()
+        self.set_checks(self.filtered_ids, not toggle or not self.filtered_ids.issubset(self.checked))
+
+    def toggle_project(self, project_id):
+        if self.search_timer.isActive():
+            self.render_tree()
+        if project_id in self.project_checks:
+            _, ids = self.project_checks[project_id]
+            self.set_checks(ids, not ids.issubset(self.checked))
+
+    def set_checks(self, ids, checked):
+        changed = ids - self.checked if checked else ids & self.checked
+        if not changed:
+            return
+        self.tree.dismiss_preview()
+        with QSignalBlocker(self.tree):
+            for tid in changed:
+                if tid in self.items:
+                    self.items[tid].setCheckState(0, Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
+        if checked:
+            self.checked.update(changed)
+        else:
+            self.checked.difference_update(changed)
+            if not self.checked:
+                # Never silently replace an empty batch with the last viewed session.
+                self.tree.setCurrentItem(None)
+        self.sync_checks()
         self.update_selection()
+        self.sync_detail()
+
+    def on_checked(self, item, column):
+        tid = item.data(0, ROLE)
+        if not tid or column != 0 or self.rows[tid]["error"]:
+            return
+        self.set_checks({tid}, item.checkState(0) == Qt.CheckState.Checked)
+
+    def selected_ids(self):
+        if self.checked:
+            return sorted(self.checked)
+        row = self.current_row()
+        return [row["id"]] if row and not row["error"] else []
 
     def update_selection(self):
-        hidden = len(self.checked - self.items.keys())
-        self.selection_label.setText(f"已勾选 {len(self.checked)} 个会话" + (f"（{hidden} 个被筛选隐藏）" if hidden else ""))
-        self.preview_button.setEnabled(bool(self.checked) and not self.pending_ops and not self.worker)
+        ids = self.selected_ids()
+        current = {self.rows[tid]["provider"] for tid in ids}
+        row = self.current_row()
+        self.clear_button.setVisible(bool(self.checked))
+        self.current_provider.setVisible(not self.checked and bool(row) and
+                                         (bool(row["error"]) or row["provider"] not in self.target.providers
+                                          or self.target.count() > (2 if self.compact else 4)))
+        if self.checked:
+            hidden = len(self.checked - self.filtered_ids)
+            limited = sum(tid not in self.items for tid in self.checked & self.filtered_ids)
+            title = f"已选 {len(ids)} 个会话"
+            if hidden:
+                title += f"（{hidden} 个被筛选隐藏）"
+            elif limited:
+                title += f"（{limited} 个未展开）"
+        elif row:
+            title = " ".join(row["name"].split())
+            prefix = "当前 · " if row["provider"] in self.target.providers else "已移除 · "
+            self.current_provider.setText(row["error"] or prefix + row["provider"])
+        else:
+            title = "请先选择一个会话"
+        self.selection_label.setText(title, full_text=row["name"] if row and not self.checked else title)
+        self.only_current.setVisible(len(self.target.providers) == 1 and current == set(self.target.providers))
+        self.target.set_scope(current, bool(ids) and not self.pending_ops and not self.worker)
 
     def clear_selection(self):
-        self.checked.clear()
-        self.render_tree()
+        self.set_checks(self.checked, False)
 
     def current_row(self):
         item = self.tree.currentItem()
@@ -533,26 +882,38 @@ class MainWindow(QMainWindow):
 
     def on_current(self, item, previous=None):
         r = self.rows.get(item.data(0, Qt.ItemDataRole.UserRole)) if item else None
+        self.update_selection()
+        self.reset_copy_button()
         self.copy_button.setEnabled(bool(r))
         self.check_button.setEnabled(bool(r))
         if not r:
             self.detail_title.setText("选择一个会话查看详情")
             for w in self.fields.values():
                 w.setText("—")
+            self.sync_detail()
             return
-        self.detail_title.setText(" ".join(r["name"].split())[:150])
-        for k in ("id", "provider", "model", "project_name", "cwd"):
+        self.detail_title.setText(" ".join(r["name"].split()), full_text=r["name"])
+        self.fields["project_name"].setText(r["project_name"] if r["project_id"] is not None else "聊天")
+        for k in ("id", "provider", "model", "cwd"):
             self.fields[k].setText(str(r[k]))
-        self.fields["rollout_path"].setText(core.display_path(r["rollout_path"]))
-        self.fields["updated"].setText(dt.datetime.fromtimestamp(r["updated_at"] / 1000).strftime("%Y-%m-%d %H:%M") if r["updated_at"] else "未记录")
+        self.fields["rollout_path"].setText(core.display_path(r["rollout_path"]) or "未记录")
+        self.fields["updated"].setText(timestamp(r))
         self.fields["state"].setText(("已归档" if r["archived"] else "未归档") + (" · 代理子会话" if r["is_agent"] else ""))
         self.fields["check"].setText(r["error"] or "文件存在 · 应用前执行完整检查")
+        self.sync_detail()
 
     def copy_id(self):
         r = self.current_row()
         if r:
             QApplication.clipboard().setText(r["id"])
-            self.status.setText("已复制任务 ID：" + r["id"])
+            self.copy_button.setText("已复制 ID")
+            self.copy_button.setIcon(glyph("check"))
+            self.copy_timer.start(1400)
+
+    def reset_copy_button(self):
+        self.copy_timer.stop()
+        self.copy_button.setText("复制任务 ID")
+        self.copy_button.setIcon(glyph("copy"))
 
     def inspect_current(self):
         r = self.current_row()
@@ -563,52 +924,117 @@ class MainWindow(QMainWindow):
         def done(_):
             if self.current_row() and self.current_row()["id"] == r["id"]:
                 self.fields["check"].setText("任务 ID、Provider、文件及历史索引检查通过")
+                self.more_button.setChecked(True)
+                self.sync_detail()
+                self.scroll.ensureWidgetVisible(self.fields["check"])
         self.run_job("正在核对会话文件与历史索引…", lambda: core.preview(self.home, [r["id"]], target), done)
 
-    def make_preview(self):
-        ids = sorted(self.checked)
-        target = self.target.currentData()
+    def make_preview(self, target):
+        # The list may still show the old result while the search is debouncing.
+        if self.search_timer.isActive():
+            self.render_tree()
+            return
+        ids = self.selected_ids()
+        if (not ids or self.worker or self.pending_ops or target not in self.target.providers
+                or all(self.rows[tid]["provider"] == target for tid in ids)):
+            return
         self.run_job("正在生成变更清单并核对历史索引…", lambda: core.preview(self.home, ids, target), self.show_preview)
 
     def show_preview(self, plan):
         dialog = QDialog(self)
-        dialog.setWindowTitle("检查变更清单")
-        dialog.resize(850, 490)
+        dialog.setWindowTitle("确认切换服务商")
         layout = QVBoxLayout(dialog)
         layout.setContentsMargins(22, 22, 22, 22)
         layout.setSpacing(15)
-        layout.addWidget(label(f"{plan['count']} 个会话将切换到 {plan['target']}", "section"))
-        table = QTableWidget(len(plan["entries"]), 5)
-        table.setHorizontalHeaderLabels(["会话", "任务 ID", "当前", "目标", "保留模型"])
-        table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        table.verticalHeader().hide()
-        table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-        table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        for row, e in enumerate(plan["entries"]):
-            for col, text in enumerate((" ".join(e["name"].split())[:60], e["id"], e["before_provider"], e["after_provider"], e["model"])):
-                item = QTableWidgetItem(text)
-                item.setToolTip(text)
-                table.setItem(row, col, item)
-        layout.addWidget(table, 1)
-        note = label("应用前请完全退出 Codex。工具会先备份，再修改选中会话及其历史索引。\n模型保持原值；目标服务是否支持该模型，需要在恢复会话后验证。", "muted")
+        entries = plan["entries"]
+        if len(entries) == 1:
+            entry = entries[0]
+            layout.addWidget(label("确认切换这个会话？", "section"))
+            summary = QFrame()
+            summary.setObjectName("summary")
+            panel = QVBoxLayout(summary)
+            panel.setContentsMargins(18, 16, 18, 16)
+            panel.setSpacing(9)
+            extra_height = 0
+            name = " ".join(entry["name"].split())
+            for text, kind in [
+                (name, "context"),
+                (f"任务 ID   {entry['id']}", "muted"),
+                (f"{entry['before_provider']}   →   {entry['after_provider']}", "section"),
+                (f"保留模型   {entry['model']}", "muted"),
+            ]:
+                if len(text) > (48 if kind == "muted" else 24):
+                    field = PathDisplay(text)
+                    if kind != "muted":
+                        field.setStyleSheet("background: transparent; border: none; font-size: 16px; font-weight: bold;")
+                    field.ensurePolished()
+                    extra_height += max(0, field.heightForWidth(405) - 18)
+                else:
+                    field = label(text, kind)
+                    field.setWordWrap(True)
+                    field.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+                panel.addWidget(field)
+            dialog.resize(500, min(530, 338 + extra_height))
+            scroll = QScrollArea()
+            scroll.setWidgetResizable(True)
+            scroll.setFrameShape(QFrame.Shape.NoFrame)
+            scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            scroll.setWidget(summary)
+            layout.addWidget(scroll, 1)
+        else:
+            dialog.resize(850, 490)
+            unchanged = len(entries) - plan["count"]
+            text = f"{plan['count']} 个会话将切换到 {plan['target']}"
+            if unchanged:
+                text += f" · {unchanged} 个已在使用，保持不变"
+            title = ElidedLabel("section")
+            title.setText(text)
+            layout.addWidget(title)
+            table = QTableWidget(len(entries), 5)
+            table.setHorizontalHeaderLabels(["会话", "当前", "目标", "保留模型", "任务 ID"])
+            table.setShowGrid(False)
+            table.setWordWrap(False)
+            table.setTextElideMode(Qt.TextElideMode.ElideMiddle)
+            table.horizontalHeader().setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+            table.verticalHeader().setDefaultSectionSize(38)
+            table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+            table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+            table.verticalHeader().hide()
+            table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+            table.setColumnWidth(3, 135)
+            table.setColumnWidth(4, 150)
+            for row, entry in enumerate(entries):
+                values = (" ".join(entry["name"].split()), entry["before_provider"],
+                          entry["after_provider"] if entry["changed"] else "保持不变", entry["model"], entry["id"])
+                for col, value in enumerate(values):
+                    item = QTableWidgetItem(value)
+                    item.setToolTip(value)
+                    table.setItem(row, col, item)
+            layout.addWidget(table, 1)
+        note = label("应用前请完全退出 Codex、CLI 和扩展后端。工具会先自动备份。\n请确认目标服务商支持原模型。", "muted")
         note.setWordWrap(True)
         layout.addWidget(note)
         buttons = QHBoxLayout()
         buttons.addStretch()
-        buttons.addWidget(button("返回选择", dialog.reject))
-        apply = button("应用变更", dialog.accept, True)
+        cancel = button("取消", dialog.reject)
+        cancel.setDefault(True)
+        buttons.addWidget(cancel)
+        apply = button("确认切换", dialog.accept, True)
+        apply.setAutoDefault(False)
         apply.setEnabled(plan["count"] > 0)
         buttons.addWidget(apply)
         layout.addLayout(buttons)
-        if dialog.exec() == QDialog.DialogCode.Accepted:
+        accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        dialog.deleteLater()
+        if accepted and plan["count"] > 0:
             self.run_job("正在备份并应用变更，请保持 Codex 退出…",
-                         lambda: core.switch(self.home, [e["id"] for e in plan["entries"]], plan["target"], plan["token"]), self.applied)
+                         lambda: core.switch(self.home, [e["id"] for e in entries], plan["target"], plan["token"]),
+                         self.applied)
 
     def applied(self, result):
         self.last_result = result
         QMessageBox.information(self, "操作完成", result["message"] + ("\n\n备份：" + result["backup"] if "backup" in result else ""))
-        self.checked.clear()
+        self.clear_selection()
         self.refresh()
 
     def show_operations(self):
@@ -623,6 +1049,8 @@ class MainWindow(QMainWindow):
         layout.addWidget(info)
         table = QTableWidget(len(ops), 3)
         table.setHorizontalHeaderLabels(["操作 ID", "状态", "会话数"])
+        table.setShowGrid(False)
+        table.verticalHeader().setDefaultSectionSize(38)
         table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
@@ -650,7 +1078,9 @@ class MainWindow(QMainWindow):
         table.itemSelectionChanged.connect(lambda: restore_button.setEnabled(table.currentRow() >= 0 and ops[table.currentRow()]["state"] not in {"restored", "rolled_back", "aborted", "unreadable"}))
         controls.addWidget(restore_button)
         layout.addLayout(controls)
-        if dialog.exec() == QDialog.DialogCode.Accepted:
+        accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        dialog.deleteLater()
+        if accepted:
             opid = ops[table.currentRow()]["id"]
             self.run_job("正在验证备份并恢复，请保持 Codex 退出…", lambda: core.restore(self.home, opid), self.applied)
 
@@ -658,30 +1088,66 @@ class MainWindow(QMainWindow):
         path = QFileDialog.getExistingDirectory(self, "选择 Codex 数据目录", str(self.home))
         if path:
             self.home = core.home_path(path)
-            self.checked.clear()
+            self.clear_selection()
+            self.folder_expansion.clear()
+            self.full_projects.clear()
+            self.last_session.clear()
             self.rows = {}
+            self.target.populate([])
+            self.provider_search.clear()
+            self.provider_search.hide()
             self.data = {"threads": [], "projects": [], "providers": []}
-            self.render_tree()
+            self.provider_filter.clear()
+            self.reset_filters(keep_missing=True)
             self.refresh()
 
     def closeEvent(self, event):
         if self.worker:
             self.status.setText("操作进行中，请等待完成后关闭。")
             event.ignore()
+            return
+        if self.persist_settings:
+            self.settings.setValue("compactGeometry", self.saveGeometry())
+            self.settings.setValue("hideMissing", self.hide_missing.isChecked())
+        if (self.tray and self.tray.isVisible() and self.close_to_tray.isChecked()
+                and QSystemTrayIcon.isSystemTrayAvailable() and not QApplication.instance().isSavingSession()):
+            event.ignore()
+            self.tree.dismiss_preview()
+            self.hide()
+            if not self.settings.value("trayHintShown", False, type=bool):
+                self.tray.showMessage(APP_NAME, "已收起到系统托盘。单击图标打开，右键可更改关闭方式或退出。")
+                self.settings.setValue("trayHintShown", True)
         else:
-            if self.persist_settings:
-                self.settings.setValue("geometry", self.saveGeometry())
+            if self.tray:
+                self.tray.hide()
             event.accept()
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Codex 会话 Provider 切换工具")
+    parser = argparse.ArgumentParser(description=APP_NAME)
     parser.add_argument("--codex-home")
     parser.add_argument("--smoke-test", metavar="SCREENSHOT", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     app = QApplication(sys.argv[:1])
+    if args.smoke_test or sys.platform != "win32":
+        return run_window(app, args)
+    try:
+        with single_instance() as notifier:
+            if notifier is None:
+                return 0
+            return run_window(app, args, notifier)
+    except OSError as exc:
+        QMessageBox.critical(None, "无法启动", f"无法打开或唤回「{APP_NAME}」。\n{exc}")
+        return 1
+
+
+def run_window(app, args, notifier=None):
     configure_app(app)
     window = MainWindow(args.codex_home, persist_settings=not bool(args.smoke_test))
+    if not args.smoke_test:
+        window.enable_tray()
+    if notifier is not None:
+        notifier.activated.connect(window.restore_window)
     window.show()
     if args.smoke_test:
         # Packaged smoke test: read-only launch, capture our own widget, then exit.

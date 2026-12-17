@@ -21,9 +21,15 @@ class SwitchError(RuntimeError):
 
 
 TERMINAL = {"committed", "restored", "rolled_back", "aborted"}
+MISSING_FILE = "会话文件缺失"
+PROCESS_NAMES = frozenset({"codex.exe", "chatgpt.exe", "codex-app-server.exe"})
 HISTORY_FIELDS = {
     "thread_turns": (["thread_id", "turn_id"], ["rollout_byte_offset", "rollout_end_byte_offset"]),
     "thread_history_projection_state": (["thread_id"], ["next_rollout_byte_offset"]),
+}
+# 新版 Codex 在历史索引表中新增的可选字节偏移量字段（存在时同步修正，旧版库缺失时保持兼容）
+HISTORY_OPTIONAL_FIELDS = {
+    "thread_history_projection_state": ["items_revision_byte_offset"],
 }
 
 
@@ -156,8 +162,8 @@ def catalog(home: Path):
             candidates = {p for n, p in matches if n == longest}
             pid = next(iter(candidates)) if len(candidates) == 1 else None
         p = projects.get(pid)
-        path = Path(r["rollout_path"])
-        error = "仅支持本机会话" if remote else ("会话文件缺失" if not path.is_file() else "")
+        path = Path(r["rollout_path"]) if r["rollout_path"] else None
+        error = "仅支持本机会话" if remote else (MISSING_FILE if not path or not path.is_file() else "")
         title = (r.get("name") or r["title"] or "未命名会话").strip()
         source = r.get("thread_source") or ""
         result.append({
@@ -168,25 +174,42 @@ def catalog(home: Path):
             "archived": bool(r["archived"]), "parent_id": parents.get(tid),
             "is_agent": tid in parents or source in ("subagent", "agent") or bool(r.get("agent_path")),
             "updated_at": r.get("updated_at_ms") or r.get("updated_at", 0) * 1000,
-            "rollout_path": str(path), "error": error,
+            "rollout_path": str(path) if path else "", "error": error,
         })
     result.sort(key=lambda r: r["updated_at"], reverse=True)
     return {"home": str(home), "projects": sorted(projects.values(), key=lambda p: (p["position"], p["name"])),
             "threads": result, "providers": list(providers(home).values())}
 
 
-def running_processes():
+def process_ids():
+    """Read the same exact-name inventory for the write guard and the GUI."""
     if os.name != "nt":
         raise SwitchError("实际写入仅支持 Windows。")
     try:
-        cp = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True,
+        tasklist = Path(os.environ["SystemRoot"]) / "System32" / "tasklist.exe"
+        cp = subprocess.run([str(tasklist), "/FO", "CSV", "/NH"], capture_output=True,
                             timeout=15, creationflags=subprocess.CREATE_NO_WINDOW)
         if cp.returncode:
             raise SwitchError("无法检查运行进程，请稍后重试。")
-        names = {row[0].casefold() for row in csv.reader(io.StringIO(cp.stdout.decode("utf-8", "replace"))) if row}
-        return sorted(n for n in names if n in {"codex.exe", "chatgpt.exe", "codex-app-server.exe"})
-    except (OSError, subprocess.TimeoutExpired) as e:
+        rows = csv.reader(io.StringIO(cp.stdout.decode("utf-8", "replace")))
+        result = {}
+        found_self = False
+        for row in rows:
+            if not row:
+                continue
+            name, pid = row[0].casefold(), int(row[1])
+            found_self |= pid == os.getpid()
+            if name in PROCESS_NAMES:
+                result[pid] = name
+        if not found_self:
+            raise SwitchError("进程列表不完整，已阻止写入。请刷新后重试。")
+        return result
+    except (OSError, subprocess.TimeoutExpired, csv.Error, ValueError, IndexError, KeyError) as e:
         raise SwitchError("无法检查运行进程，已阻止写入。") from e
+
+
+def running_processes():
+    return sorted(set(process_ids().values()))
 
 
 def require_stopped():
@@ -316,24 +339,26 @@ def history_snapshot(home, tid, data, edits):
         tables = table_names(c)
         for table in tables:
             offsets = {n for n in columns(c, table) if "offset" in n}
-            allowed = set(HISTORY_FIELDS.get(table, ([], []))[1])
+            allowed = set(HISTORY_FIELDS.get(table, ([], []))[1]) | set(HISTORY_OPTIONAL_FIELDS.get(table, []))
             if offsets - allowed:
                 raise SwitchError(f"未知历史索引字段：{table}，请更新工具后再写入。")
         for table, (keys, fields) in HISTORY_FIELDS.items():
-            if table not in tables or not set(keys + fields).issubset(columns(c, table)):
+            table_cols = columns(c, table) if table in tables else set()
+            if table not in tables or not set(keys + fields).issubset(table_cols):
                 raise SwitchError(f"不支持的历史数据库结构：{table}。")
+            active_fields = list(fields) + [f for f in HISTORY_OPTIONAL_FIELDS.get(table, []) if f in table_cols]
             rows = [dict(r) for r in c.execute(f'SELECT * FROM "{table}" WHERE thread_id=? ORDER BY ' + ",".join(keys), (tid,))]
             updates = []
             for row in rows:
                 changed = dict(row)
-                for f in fields:
+                for f in active_fields:
                     changed[f] = shifted_offset(row[f], data, edits)
-                updates.append({"keys": {k: row[k] for k in keys}, "before": {f: row[f] for f in fields},
-                                "after": {f: changed[f] for f in fields}})
+                updates.append({"keys": {k: row[k] for k in keys}, "before": {f: row[f] for f in active_fields},
+                                "after": {f: changed[f] for f in active_fields}})
             after_rows = []
             for row, update in zip(rows, updates):
                 after_rows.append({**row, **update["after"]})
-            snapshot[table] = {"updates": updates, "before_hash": signature(rows), "after_hash": signature(after_rows)}
+            snapshot[table] = {"fields": active_fields, "updates": updates, "before_hash": signature(rows), "after_hash": signature(after_rows)}
     return snapshot
 
 
@@ -421,7 +446,8 @@ def current_hashes(c, e):
 def update_entry(c, e, direction):
     c.execute("UPDATE threads SET model_provider=? WHERE id=?", (e[direction + "_provider"], e["id"]))
     for table, info in (e["history"] or {}).items():
-        keys, fields = HISTORY_FIELDS[table]
+        keys, default_fields = HISTORY_FIELDS[table]
+        fields = info.get("fields", default_fields)
         for row in info["updates"]:
             sql = f'UPDATE hist."{table}" SET ' + ",".join(f'"{f}"=?' for f in fields)
             sql += " WHERE " + " AND ".join(f'"{k}"=?' for k in keys)

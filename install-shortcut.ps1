@@ -1,10 +1,10 @@
-#requires -Version 5.1
+﻿#requires -Version 5.1
 param([string]$Executable)
 $ErrorActionPreference = 'Stop'
 if (-not $Executable) {
-    $Executable = Join-Path $PSScriptRoot 'CodexProviderSwitcher.exe'
+    $Executable = Join-Path $PSScriptRoot 'Codex 换源.exe'
     if (-not (Test-Path -LiteralPath $Executable -PathType Leaf)) {
-        $Executable = Join-Path $PSScriptRoot 'dist\CodexProviderSwitcher.exe'
+        $Executable = Join-Path $PSScriptRoot 'dist\Codex 换源.exe'
     }
 }
 $resolvedExe = (Resolve-Path -LiteralPath $Executable).Path
@@ -15,7 +15,7 @@ $resolvedIcon = if (Test-Path -LiteralPath $iconCandidate -PathType Leaf) {
     $resolvedExe
 }
 $desktopDir = [Environment]::GetFolderPath('DesktopDirectory')
-$shortcutName = -join ([char[]](67,111,100,101,120,32,20250,35805,32,80,114,111,118,105,100,101,114,32,20999,25442,24037,20855))
+$shortcutName = 'Codex 换源'
 $shortcutPath = Join-Path $desktopDir ($shortcutName + '.lnk')
 $wshell = New-Object -ComObject WScript.Shell
 if (Test-Path -LiteralPath $shortcutPath) {
@@ -28,7 +28,7 @@ $shortcut = $wshell.CreateShortcut($shortcutPath)
 $shortcut.TargetPath = $resolvedExe
 $shortcut.WorkingDirectory = Split-Path -Parent $resolvedExe
 $shortcut.IconLocation = "$resolvedIcon,0"
-$shortcut.Description = 'Browse Codex conversations and switch their provider while Codex is closed.'
+$shortcut.Description = 'Codex 换源 · 浏览会话并切换服务商'
 $shortcut.Save()
 
 # Notify Explorer after changing the icon source so it does not retain the

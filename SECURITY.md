@@ -1,15 +1,16 @@
-# Security Policy
+# Codex 换源安全政策
 
-## Supported versions
+## 维护范围
 
-当前仅维护最新发布版本。
+当前仅维护最新发布版本。请注明具体版本号。使用源码时，请同时提供 Git 提交号。
 
-| Version | Supported |
-| --- | --- |
-| 0.1.x | Yes |
-| Older versions | No |
+## 数据与进程
 
-## Reporting a vulnerability
+切换工具会在本地备份会话文件和数据库。备份可能包含其他会话的元数据，请将整个操作目录视为敏感信息。仅使用自己生成且来源可信的备份。
+
+关闭主窗口默认收起到托盘。若要完全退出工具，请在主窗口按 `Ctrl+Q`。只有手动选择“退出 Codex…”并确认后，工具才会请求关闭列出的进程。强制结束前请保存工作。
+
+## 私下报告漏洞
 
 请优先使用 GitHub 仓库 **Security → Report a vulnerability** 私下报告安全问题。
 
