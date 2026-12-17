@@ -1,6 +1,8 @@
-# Codex 换源
+# Codex 换源 v0.2.0
 
 这次更新将图形程序更名为 **Codex 换源**。可以按项目选择会话，也可以从筛选结果中批量切换。确认前，清单会显示每条会话的原服务商、目标服务商和保留的模型。
+
+![Codex 换源主窗口](https://raw.githubusercontent.com/EwwwzhI/codex-provider-switcher/v0.2.0/docs/images/gui-overview.png)
 
 ## 主要变化
 
@@ -12,11 +14,11 @@
 
 ## 下载与升级
 
-下载本页文件名以 `windows-x64.zip` 结尾的附件，按 `SHA256SUMS.txt` 核对校验值。程序未签名，Windows 可能提示“未知发布者”。
+下载 [Windows x64 压缩包](https://github.com/EwwwzhI/codex-provider-switcher/releases/download/v0.2.0/codex-provider-switcher-v0.2.0-windows-x64.zip)，按附件 `SHA256SUMS.txt` 核对校验值。程序未签名，Windows 可能提示“未知发布者”。
 
 1. 退出旧版，包括可能仍在托盘中运行的实例。将压缩包完整解压到固定目录。
 2. 运行 `Codex 换源.exe`。如原快捷方式指向 `CodexProviderSwitcher.exe`，可在新目录中运行 `.\install-shortcut.ps1` 重新创建。命令行入口仍为 `codex-provider.exe`。
-3. 解压包中的 `使用说明.md` 和 `docs/guide.md` 随附操作截图、快捷键和恢复步骤。
+3. 阅读[图文指南](https://github.com/EwwwzhI/codex-provider-switcher/blob/v0.2.0/docs/guide.md)，或打开压缩包内的 `使用说明.md` 和 `docs/guide.md` 查看操作截图、快捷键和恢复步骤。
 
 ## 写入前请确认
 

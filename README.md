@@ -7,7 +7,7 @@
 <p align="center">在 Windows 上为已有的 Codex 会话切换服务商，保留原模型、聊天记录和项目归属。</p>
 
 <p align="center">
-  <a href="https://github.com/EwwwzhI/codex-provider-switcher/releases">下载 Windows 版</a> ·
+  <a href="https://github.com/EwwwzhI/codex-provider-switcher/releases/download/v0.2.0/codex-provider-switcher-v0.2.0-windows-x64.zip">下载 Windows x64 版 · v0.2.0</a> ·
   <a href="docs/guide.md">图文指南与命令行</a> ·
   <a href="CHANGELOG.md">更新记录</a> ·
   <a href="VALIDATION.md">验收报告</a>
@@ -31,7 +31,7 @@
 2. 将整个压缩包解压到固定目录，双击 **Codex 换源.exe**。使用发布包无需安装 Python。未签名程序可能触发 Windows SmartScreen 提示，请先核实来源。
 3. 如需桌面快捷方式，在解压目录打开 PowerShell，运行 `.\install-shortcut.ps1`。
 
-本文介绍当前源码中的界面。使用首版 `v0.1.0` 时，程序名为 `CodexProviderSwitcher.exe`。升级前先从托盘菜单完全退出旧版，再解压新版并重新创建快捷方式。
+从 `v0.1.0` 升级到 `v0.2.0` 时，请先关闭旧版 `CodexProviderSwitcher.exe`，再解压新版并重新创建快捷方式。以后升级前，如程序已收起到托盘，请右键托盘图标选择“退出 Codex 换源”。
 
 ## 第一次切换
 

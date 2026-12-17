@@ -2,7 +2,7 @@
 
 本项目的重要变更记录在此文件中。版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
-## 未发布
+## [0.2.0] - 2026-12-17
 
 ### 浏览与选择
 
@@ -38,4 +38,5 @@
 - 应用变更和恢复前必须完全退出 Codex、CLI 及相关编辑器后端。
 - 本项目是独立社区工具，不是 OpenAI 或 Codex 官方产品。
 
+[0.2.0]: https://github.com/EwwwzhI/codex-provider-switcher/releases/tag/v0.2.0
 [0.1.0]: https://github.com/EwwwzhI/codex-provider-switcher/releases/tag/v0.1.0

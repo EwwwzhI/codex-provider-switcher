@@ -38,6 +38,10 @@ jobs:
         shell: pwsh
         run: |
           $tag = "${{ github.ref_name }}"
+          $info = (Get-Item -LiteralPath '.\dist\Codex 换源.exe').VersionInfo
+          if ("v$($info.ProductVersion)" -ne $tag -or "v$($info.FileVersion)" -ne $tag) {
+            throw "The packaged application version does not match $tag."
+          }
           $archive = "codex-provider-switcher-$tag-windows-x64.zip"
           Compress-Archive -Path .\dist\* -DestinationPath $archive -CompressionLevel Optimal
           $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash.ToLowerInvariant()

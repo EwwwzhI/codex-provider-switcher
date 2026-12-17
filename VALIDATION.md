@@ -1,4 +1,4 @@
-# Codex 换源验收报告
+# Codex 换源 v0.2.0 验收报告
 
 2026 年 12 月 17 日在 Windows 11 x64 上完成回归验证。使用 CPython 3.13.13、PySide6 6.8.3、PyInstaller 6.22.2 和 pytest 9.1.1。**135 项自动化测试全部通过。** 会话写入和恢复测试使用隔离的合成数据，未修改真实 `CODEX_HOME`。
 
