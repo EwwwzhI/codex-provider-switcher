@@ -25,7 +25,7 @@ version_info = vi.VSVersionInfo(
 assets = root / "provider_switcher" / "assets"
 a = Analysis(
     [str(root / "gui_main.py")],
-    datas=[(str(assets / "app-icon.png"), "provider_switcher/assets")],
+    datas=[(str(assets / "app-icon.ico"), "provider_switcher/assets")],
 )
 
 # This raster QWidget app uses the Windows platform input method. Qt's optional

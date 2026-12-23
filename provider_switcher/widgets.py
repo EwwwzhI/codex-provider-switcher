@@ -129,6 +129,12 @@ def glyph(name, color=BLUE):
         line(p, (3, 4), (3, 9), (8, 9))
         if name == "history":
             line(p, (12, 7), (12, 12), (16, 14))
+    elif name == "settings":
+        p.translate(12, 12)
+        p.drawEllipse(-3, -3, 6, 6)
+        for _ in range(8):
+            line(p, (-3, -7.25), (-2, -8), (-1.5, -10), (1.5, -10), (2, -8), (3, -7.25))
+            p.rotate(45)
     elif name == "search":
         p.drawEllipse(3, 3, 14, 14)
         p.drawLine(15, 15, 21, 21)
@@ -294,6 +300,8 @@ class Switch(QCheckBox):
             p.setPen(stroke("#74afff", 1.5))
             p.drawRoundedRect(-2, -2, 38, 24, 12, 12)
         p.setPen(NO_PEN)
+        if not self.isEnabled():
+            p.setOpacity(.5)
         p.setBrush(QColor(BLUE if self.isChecked() else "#bbc6d7" if self.underMouse() else "#ced5e0"))
         p.drawRoundedRect(0, 0, 34, 20, 10, 10)
         p.setBrush(Qt.GlobalColor.white)

@@ -38,7 +38,7 @@ jobs:
         shell: pwsh
         run: |
           $tag = "${{ github.ref_name }}"
-          $info = (Get-Item -LiteralPath '.\dist\Codex 换源.exe').VersionInfo
+          $info = (Get-Item -LiteralPath '.\dist\Codex Switch.exe').VersionInfo
           if ("v$($info.ProductVersion)" -ne $tag -or "v$($info.FileVersion)" -ne $tag) {
             throw "The packaged application version does not match $tag."
           }
@@ -66,5 +66,5 @@ jobs:
             "${{ steps.package.outputs.archive }}" `
             SHA256SUMS.txt `
             --verify-tag `
-            --title "Codex 换源 ${{ github.ref_name }}" `
+            --title "Codex Switch ${{ github.ref_name }}" `
             --notes-file RELEASE_NOTES.md

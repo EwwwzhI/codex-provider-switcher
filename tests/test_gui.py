@@ -9,7 +9,7 @@ from PySide6.QtWidgets import QDialog, QMessageBox, QLabel, QTableWidget, QPushB
 from PySide6.QtTest import QTest
 import pytest
 
-from provider_switcher import core, processes
+from provider_switcher import __version__, core, processes
 from provider_switcher.exit_dialog import ExitDialog
 from provider_switcher.gui import MainWindow, PathDisplay, STYLE, app_icon, configure_app
 from conftest import IDS, snapshot
@@ -103,14 +103,15 @@ def test_typography_icon_and_control_geometry(window):
     assert "QPushButton#primary" in STYLE and "font-weight: bold" in STYLE
     assert window.selection_label.font().pixelSize() == 14
     assert window.selection_label.font().bold()
-    assert QApplication.applicationName() == QApplication.applicationDisplayName() == window.windowTitle() == "Codex 换源"
+    assert QApplication.applicationName() == QApplication.applicationDisplayName() == window.windowTitle() == "Codex Switch"
     assert not window.windowFlags() & Qt.WindowType.FramelessWindowHint
     assert not window.findChildren(QLabel, "title")
     assert window.browser.y() < 12 and window.control.y() == window.browser.y()
     assert window.tree.visualItemRect(window.items[IDS[0]]).height() == 36
     row = window.target.visualItemRect(window.target.providers["wzh"])
     assert 39 <= row.height() <= 42 and row.width() > 240
-    assert not app_icon().isNull()
+    assert {16, 20, 24, 28, 32, 40, 48, 256} <= {size.width() for size in app_icon().availableSizes()}
+    assert window.windowIcon().cacheKey() == QApplication.windowIcon().cacheKey()
 
 
 def test_footer_tools_keep_labels_and_fit_narrow_windows(window):
@@ -177,6 +178,8 @@ def test_tray_hide_and_restore_once_per_wake(tray_window, monkeypatch):
     window, hints = tray_window
     tray = window.tray
     assert tray.isVisible() and tray.toolTip() == window.windowTitle()
+    assert tray.icon().cacheKey() == window.windowIcon().cacheKey()
+    assert tray.contextMenu().actions()[-1].text() == "退出 Codex Switch"
     window.search.setText("独立任务")
     window.set_checks({IDS[3]}, True)
     window.showMaximized()
@@ -209,6 +212,108 @@ def test_tray_opt_out_survives_restart(tray_window, monkeypatch):
     other.show()
     assert not other.close_to_tray.isChecked()
     assert other.close() and not other.tray.isVisible()
+
+
+def test_preferences_sync_both_ways_even_when_tray_close_is_off(tray_window, monkeypatch):
+    window, _ = tray_window
+    assert window.settings_button is window.tools[-1]
+    window.close_to_tray.trigger()
+    window.settings_button.click()
+    panel = window.preferences
+    assert panel.isVisible() and not panel.close_to_tray.isChecked()
+    assert any(label.text() == f"Codex Switch  v{__version__}" for label in panel.findChildren(QLabel))
+    panel.close_to_tray.click()
+    assert window.close_to_tray.isChecked() and window.settings.value("closeToTray", type=bool)
+    window.close_to_tray.trigger()
+    assert not panel.close_to_tray.isChecked() and not window.settings.value("closeToTray", type=bool)
+    panel.close_to_tray.click()
+    assert not window.close() and not panel.isVisible()
+    calls = []
+    monkeypatch.setattr(window, "refresh", lambda: calls.append("refresh"))
+    menu = window.tray.contextMenu()
+    next(action for action in menu.actions() if action.text() == "设置…").trigger()
+    assert window.isVisible() and panel.isVisible() and window.preferences is panel
+    assert calls == ["refresh"]
+    panel.reject()
+    assert window.isVisible() and window.close_to_tray.isChecked()
+
+
+def test_preferences_missing_filter_sync_and_reset(tray_window):
+    window, _ = tray_window
+    window.rows[IDS[0]]["error"] = core.MISSING_FILE
+    window.settings_button.click()
+    panel = window.preferences
+    panel.hide_missing.click()
+    assert window.hide_missing.isChecked() and IDS[0] not in window.items
+    assert window.settings.value("hideMissing", type=bool)
+    window.hide_missing.click()
+    assert not panel.hide_missing.isChecked() and IDS[0] in window.items
+    window.hide_missing.click()
+    window.reset_filters()
+    assert not panel.hide_missing.isChecked() and not window.settings.value("hideMissing", type=bool)
+    window.run_job("读取中", lambda: None, lambda _: None)
+    assert not panel.hide_missing.isEnabled()
+    wait_for_jobs(window)
+    assert panel.hide_missing.isEnabled()
+
+
+def test_preferences_login_is_opt_in_and_preserves_other_entries(tray_window, monkeypatch, tmp_path):
+    import sys
+    from provider_switcher import APP_NAME, preferences
+    window, _ = tray_window
+    startup = QSettings(str(tmp_path / "login.ini"), QSettings.Format.IniFormat)
+    monkeypatch.setattr(preferences, "login_settings", lambda: startup)
+    window.settings_button.click()
+    panel = window.preferences
+    assert not panel.start_in_tray.isChecked() and not panel.login.isChecked() and not startup.allKeys()
+    panel.start_in_tray.click()
+    assert window.settings.value("startInTray", type=bool) and not startup.allKeys()
+    panel.login.click()
+    assert startup.value(APP_NAME) == f'"{sys.executable}"'
+    panel.accept()
+    window.settings_button.click()
+    assert panel.login.isChecked()
+    panel.login.click()
+    assert not startup.contains(APP_NAME)
+    startup.setValue(APP_NAME, "other.exe")
+    panel.login.click()
+    assert startup.value(APP_NAME) == "other.exe" and not panel.login.isChecked()
+    assert panel.notice.isVisible() and "其他程序" in panel.notice.text()
+
+
+@pytest.mark.parametrize("available", [False, True])
+def test_start_in_tray_delays_loading_and_falls_back_when_unavailable(tray_window, monkeypatch, available):
+    from types import SimpleNamespace
+    from provider_switcher import gui
+    window, _ = tray_window
+    window.start_in_tray.setChecked(True)
+    type(window.tray).available = available
+    monkeypatch.setattr(gui, "QSettings", lambda *_: window.settings)
+    created = []
+    calls = []
+    class TestWindow(MainWindow):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            created.append(self)
+
+        def refresh(self):
+            calls.append("refresh")
+    monkeypatch.setattr(gui, "MainWindow", TestWindow)
+    app = QApplication.instance()
+    monkeypatch.setattr(app, "exec", lambda: 0)
+    gui.run_window(app, SimpleNamespace(codex_home=window.home, smoke_test=None))
+    app.processEvents()
+    other, = created
+    assert other.isHidden() == available
+    if available:
+        assert not calls and other.tray.isVisible()
+        other.restore_window()
+    assert other.isVisible() and calls == ["refresh"]
+    other.settings_button.click()
+    assert other.preferences.start_in_tray.isEnabled() == available
+    assert other.preferences.close_to_tray.isEnabled() == available
+    other.close_to_tray.setChecked(False)
+    other.close()
 
 
 def test_lost_tray_falls_back_to_normal_close(tray_window):

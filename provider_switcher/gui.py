@@ -6,7 +6,7 @@ import sys
 
 from PySide6.QtCore import QEvent, QSize, Qt, QThread, QTimer, QSettings, QSignalBlocker, QUrl
 from PySide6.QtGui import (
-    QColor, QFont, QIcon, QPainter, QPen, QPixmap, QShortcut, QKeySequence, QDesktopServices,
+    QAction, QColor, QFont, QIcon, QShortcut, QKeySequence, QDesktopServices,
 )
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 from . import APP_NAME, core, processes
 from .exit_dialog import ExitDialog
 from .instance import activate_existing, single_instance
+from .preferences import Preferences
 from .sidebar import populate_tree, search_key, timestamp
 from .widgets import (
     CANVAS_TOP, ROLE, STYLE, Combo, ElidedLabel, PathDisplay, ProviderPicker, SelectAllBox, SessionTree, Switch,
@@ -56,29 +57,9 @@ def card_title(heading, title, icon, color, tint):
     heading.addStretch()
 
 
-def app_icon(size=128):
-    root = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[1]))
-    source = root / "provider_switcher" / "assets" / "app-icon.png"
-    if source.is_file():
-        icon = QIcon(str(source))
-        if not icon.isNull():
-            return icon
-    pix = QPixmap(size, size)
-    pix.fill(Qt.GlobalColor.transparent)
-    p = QPainter(pix)
-    p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(QColor("#126957"))
-    p.drawRoundedRect(0, 0, size, size, size * .23, size * .23)
-    p.setPen(QPen(QColor("white"), size * .065, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
-    p.drawLine(int(size * .25), int(size * .35), int(size * .74), int(size * .35))
-    p.drawLine(int(size * .74), int(size * .35), int(size * .61), int(size * .22))
-    p.drawLine(int(size * .74), int(size * .35), int(size * .61), int(size * .48))
-    p.drawLine(int(size * .75), int(size * .65), int(size * .26), int(size * .65))
-    p.drawLine(int(size * .26), int(size * .65), int(size * .39), int(size * .52))
-    p.drawLine(int(size * .26), int(size * .65), int(size * .39), int(size * .78))
-    p.end()
-    return QIcon(pix)
+def app_icon():
+    # Use the same pre-sized images as the Windows executable, including at tray DPI.
+    return QIcon(str(Path(__file__).with_name("assets") / "app-icon.ico"))
 
 
 def configure_app(app):
@@ -146,8 +127,11 @@ class MainWindow(QMainWindow):
         self.settings = QSettings("LocalTools", "CodexProviderSwitcher")
         self.persist_settings = persist_settings
         self.tray = None
+        self.preferences = None
+        self.close_to_tray = self.preference_action("关闭时收起到托盘", "closeToTray", True)
+        self.start_in_tray = self.preference_action("启动时收起到托盘", "startInTray", False)
         self.setWindowTitle(APP_NAME)
-        self.setWindowIcon(app_icon())
+        self.setWindowIcon(QApplication.windowIcon())
         self.setMinimumSize(500, 560)
         self.resize(1000, min(680, self.screen().availableGeometry().height() - 64))
         self.worker = None
@@ -180,8 +164,35 @@ class MainWindow(QMainWindow):
         if autoload:
             QTimer.singleShot(0, self.refresh)
 
+    def preference_action(self, title, key, default):
+        action = QAction(title, self)
+        action.setCheckable(True)
+        action.setChecked(self.settings.value(key, default, type=bool) if self.persist_settings else default)
+        action.toggled.connect(lambda checked: self.save_preference(key, checked))
+        return action
+
+    def save_preference(self, key, checked):
+        if self.persist_settings:
+            self.settings.setValue(key, checked)
+
+    def show_preferences(self):
+        if QApplication.activeModalWidget() is not None:
+            activate_existing(self)
+            return
+        if self.isHidden() or self.isMinimized():
+            self.restore_window()
+        self.enable_tray()
+        if self.preferences is None:
+            self.preferences = Preferences(self)
+        self.preferences.hide_missing.setEnabled(not self.worker)
+        self.preferences.prepare(bool(self.tray and self.tray.isVisible() and QSystemTrayIcon.isSystemTrayAvailable()))
+        self.preferences.show()
+        style_window_frame(self.preferences)
+        self.preferences.raise_()
+        self.preferences.activateWindow()
+
     def enable_tray(self):
-        if not QSystemTrayIcon.isSystemTrayAvailable():
+        if self.tray or not QSystemTrayIcon.isSystemTrayAvailable():
             return
         self.tray = QSystemTrayIcon(self.windowIcon(), self)
         self.tray.setToolTip(APP_NAME)
@@ -190,10 +201,8 @@ class MainWindow(QMainWindow):
         show = menu.addAction("打开主窗口")
         show.triggered.connect(self.restore_window)
         menu.setDefaultAction(show)
-        self.close_to_tray = menu.addAction("关闭时收起到托盘")
-        self.close_to_tray.setCheckable(True)
-        self.close_to_tray.setChecked(self.settings.value("closeToTray", True, type=bool))
-        self.close_to_tray.toggled.connect(lambda enabled: self.settings.setValue("closeToTray", enabled))
+        menu.addAction("设置…").triggered.connect(self.show_preferences)
+        menu.addAction(self.close_to_tray)
         menu.addSeparator()
         quit_action = menu.addAction(f"退出 {APP_NAME}")
         quit_action.setShortcut(QKeySequence("Ctrl+Q"))
@@ -260,7 +269,7 @@ class MainWindow(QMainWindow):
         self.progress.hide()
         self.page.addWidget(self.progress)
         footer = QHBoxLayout()
-        footer.setSpacing(10)
+        footer.setSpacing(7)
         toolbar = QFrame()
         toolbar.setObjectName("tools")
         actions = QHBoxLayout(toolbar)
@@ -269,7 +278,8 @@ class MainWindow(QMainWindow):
         self.home_button = button("数据目录", self.choose_home, kind="tool", icon="folder")
         self.restore_button = button("备份与恢复", self.show_operations, kind="tool", icon="history")
         self.refresh_button = button("刷新", self.refresh, kind="tool", icon="refresh")
-        self.tools = (self.home_button, self.restore_button, self.refresh_button)
+        self.settings_button = button("设置", self.show_preferences, kind="tool", icon="settings")
+        self.tools = (self.home_button, self.restore_button, self.refresh_button, self.settings_button)
         for tool in self.tools:
             tool.setAccessibleName(tool.text())
             tool.setToolTip(tool.text())
@@ -327,6 +337,7 @@ class MainWindow(QMainWindow):
         self.hide_missing.setAccessibleName("隐藏会话文件缺失的会话")
         if self.persist_settings:
             self.hide_missing.setChecked(self.settings.value("hideMissing", False, type=bool))
+        self.hide_missing.toggled.connect(lambda checked: self.save_preference("hideMissing", checked))
         filters.addWidget(self.provider_filter, 1)
         for toggle in (self.archived, self.agents, self.hide_missing):
             toggle.toggled.connect(self.render_tree)
@@ -371,19 +382,21 @@ class MainWindow(QMainWindow):
         lv.addWidget(self.empty, 1)
 
     def reset_filters(self, *, keep_missing=False):
-        controls = (self.provider_filter, self.archived, self.agents, self.hide_missing, self.search)
+        controls = (self.provider_filter, self.archived, self.agents, self.search)
         for w in controls:
             w.blockSignals(True)
         self.provider_filter.setCurrentIndex(0)
-        for toggle in (self.archived, self.agents, self.hide_missing):
-            if toggle is not self.hide_missing or not keep_missing:
-                toggle.setChecked(False)
-                toggle.animate(False)
+        for toggle in (self.archived, self.agents):
+            toggle.setChecked(False)
+            toggle.animate(False)
         self.search.clear()
         for w in controls:
             w.blockSignals(False)
         self.scopes["all"].setChecked(True)
-        self.render_tree()
+        if not keep_missing and self.hide_missing.isChecked():
+            self.hide_missing.setChecked(False)  # Also updates preferences and renders the tree.
+        else:
+            self.render_tree()
 
     def build_detail(self):
         self.detail, dv, heading = card()
@@ -541,6 +554,7 @@ class MainWindow(QMainWindow):
         self.no_providers.setFixedHeight(self.target.height())
         for tool in self.tools:
             tool.setText("" if compact else tool.accessibleName())
+            tool.setMaximumWidth(32 if compact else MAX_WIDGET_SIZE)
         if not self.worker and "running" in self.data:
             self.update_banner()
         for widget in (self.browser, self.detail, self.control):
@@ -596,12 +610,16 @@ class MainWindow(QMainWindow):
         self.exit_button.hide()
         self.exit_shortcut.setEnabled(False)
         self.centralWidget().setEnabled(False)
+        if self.preferences:
+            self.preferences.hide_missing.setEnabled(False)
         w = Worker(fn, self)
         self.worker = w
 
         def finished():
             self.worker = None
             self.centralWidget().setEnabled(True)
+            if self.preferences:
+                self.preferences.hide_missing.setEnabled(True)
             self.progress.hide()
             self.status.setVisible(not self.compact)
             self.banner.show()
@@ -1106,9 +1124,10 @@ class MainWindow(QMainWindow):
             self.status.setText("操作进行中，请等待完成后关闭。")
             event.ignore()
             return
+        if self.preferences:
+            self.preferences.hide()
         if self.persist_settings:
             self.settings.setValue("compactGeometry", self.saveGeometry())
-            self.settings.setValue("hideMissing", self.hide_missing.isChecked())
         if (self.tray and self.tray.isVisible() and self.close_to_tray.isChecked()
                 and QSystemTrayIcon.isSystemTrayAvailable() and not QApplication.instance().isSavingSession()):
             event.ignore()
@@ -1143,12 +1162,14 @@ def main(argv=None):
 
 def run_window(app, args, notifier=None):
     configure_app(app)
-    window = MainWindow(args.codex_home, persist_settings=not bool(args.smoke_test))
+    window = MainWindow(args.codex_home, autoload=False, persist_settings=not bool(args.smoke_test))
     if not args.smoke_test:
         window.enable_tray()
     if notifier is not None:
         notifier.activated.connect(window.restore_window)
-    window.show()
+    if not (window.tray and window.tray.isVisible() and window.start_in_tray.isChecked()):
+        window.show()
+        QTimer.singleShot(0, window.refresh)
     if args.smoke_test:
         # Packaged smoke test: read-only launch, capture our own widget, then exit.
         attempts = [0]
@@ -1159,6 +1180,9 @@ def run_window(app, args, notifier=None):
                 first = next(iter(window.items.values()), None)
                 if first:
                     window.tree.setCurrentItem(first)
+                if window.windowIcon().pixmap(16, 16).isNull():
+                    app.exit(3)
+                    return
                 window.grab().save(args.smoke_test)
                 app.exit(0)
             elif attempts[0] > 120:

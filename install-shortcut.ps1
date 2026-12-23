@@ -1,22 +1,17 @@
 ﻿#requires -Version 5.1
-param([string]$Executable)
+param(
+    [string]$Executable,
+    [string]$ShortcutDirectory = [Environment]::GetFolderPath('DesktopDirectory')
+)
 $ErrorActionPreference = 'Stop'
 if (-not $Executable) {
-    $Executable = Join-Path $PSScriptRoot 'Codex 换源.exe'
+    $Executable = Join-Path $PSScriptRoot 'Codex Switch.exe'
     if (-not (Test-Path -LiteralPath $Executable -PathType Leaf)) {
-        $Executable = Join-Path $PSScriptRoot 'dist\Codex 换源.exe'
+        $Executable = Join-Path $PSScriptRoot 'dist\Codex Switch.exe'
     }
 }
 $resolvedExe = (Resolve-Path -LiteralPath $Executable).Path
-$iconCandidate = Join-Path (Split-Path -Parent $resolvedExe) 'app-icon.ico'
-$resolvedIcon = if (Test-Path -LiteralPath $iconCandidate -PathType Leaf) {
-    (Resolve-Path -LiteralPath $iconCandidate).Path
-} else {
-    $resolvedExe
-}
-$desktopDir = [Environment]::GetFolderPath('DesktopDirectory')
-$shortcutName = 'Codex 换源'
-$shortcutPath = Join-Path $desktopDir ($shortcutName + '.lnk')
+$shortcutPath = Join-Path (Resolve-Path -LiteralPath $ShortcutDirectory).Path 'Codex Switch.lnk'
 $wshell = New-Object -ComObject WScript.Shell
 if (Test-Path -LiteralPath $shortcutPath) {
     $existing = $wshell.CreateShortcut($shortcutPath)
@@ -27,8 +22,8 @@ if (Test-Path -LiteralPath $shortcutPath) {
 $shortcut = $wshell.CreateShortcut($shortcutPath)
 $shortcut.TargetPath = $resolvedExe
 $shortcut.WorkingDirectory = Split-Path -Parent $resolvedExe
-$shortcut.IconLocation = "$resolvedIcon,0"
-$shortcut.Description = 'Codex 换源 · 浏览会话并切换服务商'
+$shortcut.IconLocation = "$resolvedExe,0"
+$shortcut.Description = 'Codex Switch · 浏览会话并切换服务商'
 $shortcut.Save()
 
 # Notify Explorer after changing the icon source so it does not retain the

@@ -1,6 +1,13 @@
-# Codex 换源更新记录
+# Codex Switch 更新记录
 
 本项目的重要变更记录在此文件中。版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
+
+## [0.2.1] - 2026-12-23
+
+- 应用更名为 **Codex Switch**。主程序改为 `Codex Switch.exe`，命令行仍使用 `codex-provider.exe`。窗口、设置、系统托盘和快捷方式统一使用蓝色折叠双箭头图标，提供 13 个尺寸。
+- 新增左下角“设置”和托盘右键菜单“设置…”两个入口。关闭行为与托盘菜单同步，缺失会话筛选与列表同步。关闭常驻后仍可从主窗口重新开启。
+- 新增“开机自动启动”和“启动时收起到托盘”，默认均关闭。启动到托盘时，首次打开主窗口才加载会话。
+- 快捷方式脚本支持 `-ShortcutDirectory` 指定已有目录。更新图文指南及离线截图，Windows 自动化测试增至 141 项。
 
 ## [0.2.0] - 2026-12-17
 
@@ -38,5 +45,6 @@
 - 应用变更和恢复前必须完全退出 Codex、CLI 及相关编辑器后端。
 - 本项目是独立社区工具，不是 OpenAI 或 Codex 官方产品。
 
+[0.2.1]: https://github.com/EwwwzhI/codex-provider-switcher/releases/tag/v0.2.1
 [0.2.0]: https://github.com/EwwwzhI/codex-provider-switcher/releases/tag/v0.2.0
 [0.1.0]: https://github.com/EwwwzhI/codex-provider-switcher/releases/tag/v0.1.0

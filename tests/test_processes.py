@@ -26,6 +26,7 @@ from provider_switcher import core, processes
     (r"C:\.codex\bin\codex-provider.exe", ""),
     (r"C:\.codex\bin\CodexProviderSwitcher.exe", ""),
     (r"C:\.codex\bin\Codex 换源.exe", ""),
+    (r"C:\.codex\bin\Codex Switch.exe", ""),
     (r"C:\.codex\bin\node.exe", ""),
     (r"C:\.codex\bin\WindowsTerminal.exe", ""),
 ])

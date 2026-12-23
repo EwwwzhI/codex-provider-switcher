@@ -5,6 +5,18 @@ Set-Location -LiteralPath $PSScriptRoot
 if (-not (Test-Path -LiteralPath $Python -PathType Leaf)) {
     throw 'Create .build-venv with a standard CPython runtime and install requirements.txt first. See README.md.'
 }
+$iconSource = Join-Path $PSScriptRoot 'provider_switcher\assets\app-icon.png'
+$iconTarget = Join-Path $PSScriptRoot 'provider_switcher\assets\app-icon.ico'
+if (-not (Test-Path -LiteralPath $iconTarget -PathType Leaf) -or
+    (Get-Item -LiteralPath $iconSource).LastWriteTimeUtc -gt (Get-Item -LiteralPath $iconTarget).LastWriteTimeUtc -or
+    (Get-Item -LiteralPath 'tools\make_icon.py').LastWriteTimeUtc -gt (Get-Item -LiteralPath $iconTarget).LastWriteTimeUtc) {
+    & $Python -c 'import PIL'
+    if ($LASTEXITCODE -ne 0) {
+        throw 'Pillow is required to regenerate app-icon.ico after app-icon.png changes.'
+    }
+    & $Python tools\make_icon.py
+    if ($LASTEXITCODE -ne 0) { throw 'Icon generation failed.' }
+}
 $testRoot = Join-Path $PSScriptRoot '.build-test-tmp'
 try {
     & $Python -m pytest -q --basetemp $testRoot -p no:cacheprovider
@@ -14,17 +26,6 @@ finally {
     if (Test-Path -LiteralPath $testRoot) {
         Remove-Item -LiteralPath $testRoot -Recurse -Force
     }
-}
-$iconSource = Join-Path $PSScriptRoot 'provider_switcher\assets\app-icon.png'
-$iconTarget = Join-Path $PSScriptRoot 'provider_switcher\assets\app-icon.ico'
-if (-not (Test-Path -LiteralPath $iconTarget -PathType Leaf) -or
-    (Get-Item -LiteralPath $iconSource).LastWriteTimeUtc -gt (Get-Item -LiteralPath $iconTarget).LastWriteTimeUtc) {
-    & $Python -c 'import PIL'
-    if ($LASTEXITCODE -ne 0) {
-        throw 'Pillow is required to regenerate app-icon.ico after app-icon.png changes.'
-    }
-    & $Python tools\make_icon.py
-    if ($LASTEXITCODE -ne 0) { throw 'Icon generation failed.' }
 }
 & $Python -m PyInstaller --noconfirm --clean tools\CodexProviderSwitcher.spec
 if ($LASTEXITCODE -ne 0) { throw 'GUI packaging failed.' }
@@ -42,9 +43,10 @@ try {
         throw 'Packaged CLI smoke test failed.'
     }
     $start = [Diagnostics.ProcessStartInfo]::new()
-    $start.FileName = Join-Path $PSScriptRoot 'dist\Codex 换源.exe'
+    $start.FileName = Join-Path $PSScriptRoot 'dist\Codex Switch.exe'
     $info = (Get-Item -LiteralPath $start.FileName).VersionInfo
-    if ($info.ProductName -ne 'Codex 换源' -or $info.FileDescription -ne $info.ProductName) {
+    if ($info.ProductName -ne 'Codex Switch' -or $info.FileDescription -ne $info.ProductName -or
+        $info.OriginalFilename -ne (Split-Path -Leaf $start.FileName)) {
         throw 'Packaged GUI application name mismatch.'
     }
     $start.UseShellExecute = $false

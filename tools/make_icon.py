@@ -6,7 +6,8 @@ from PIL import Image
 root = Path(__file__).resolve().parents[1]
 source = root / "provider_switcher" / "assets" / "app-icon.png"
 target = source.with_suffix(".ico")
-sizes = [(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (96, 96), (128, 128), (256, 256)]
+# Include native tray and taskbar sizes for 125%, 150% and 175% scaling.
+sizes = [(n, n) for n in (16, 20, 24, 28, 32, 36, 40, 48, 56, 64, 96, 128, 256)]
 
 with Image.open(source) as original:
     image = original.convert("RGBA")

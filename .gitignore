@@ -15,6 +15,7 @@ dist/
 artifacts/
 
 # Local editor and Windows files
+.codex-attachments/
 .idea/
 .vscode/
 .DS_Store
