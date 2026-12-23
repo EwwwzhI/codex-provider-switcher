@@ -85,7 +85,8 @@ def test_archived_provider_filter_and_empty_projects(window):
     index = window.provider_filter.findData("retired")
     window.provider_filter.setCurrentIndex(index)
     assert set(window.items) == {IDS[2]}
-    assert "retired" not in window.target.providers
+    assert "retired" in window.target.providers and not can_preview(window, "retired")
+    assert "retired" not in window.configured_providers
     assert can_preview(window, "openai")
     window.provider_filter.setCurrentIndex(0)
     assert any("空项目" in window.tree.topLevelItem(i).text(0) for i in range(window.tree.topLevelItemCount()))
@@ -371,7 +372,7 @@ def test_compact_summary_and_expansion_follow_current_item(window):
     QApplication.processEvents()
     assert window.browser.width() > 1100
     assert window.control.width() == window.detail.width() <= 404
-    assert window.control.height() < 225 and window.detail.height() < 190
+    assert window.control.height() < 280 and window.detail.height() < 190
     assert not window.fields["id"].isVisible()
     window.copy_button.click()
     assert QApplication.clipboard().text() == IDS[3]
@@ -592,12 +593,16 @@ def test_gui_preview_apply_worker_and_refresh(window, monkeypatch):
     monkeypatch.setattr(QMessageBox, 'warning', lambda *args: errors.append(args[-1]))
     window.items[IDS[0]].setCheckState(0, Qt.CheckState.Checked)
     click_provider(window, 'wzh')
+    assert window.target.choice == 'wzh'
+    assert window.plan_box.isVisible()
+    window.apply_button.click()
     wait_for_jobs(window)
     assert not errors
     assert window.last_result is not None, window.status.text()
     assert window.last_result['state'] == 'committed'
     assert window.rows[IDS[0]]['provider'] == 'wzh'
     assert not window.checked
+    assert window.target.choice is None
 
 
 def test_row_pointer_keyboard_and_clear_without_rebuild(window):
@@ -741,6 +746,7 @@ def test_filtered_project_selection_previews_only_matching_sessions(window, monk
     previews = []
     monkeypatch.setattr(window, "show_preview", previews.append)
     click_provider(window, "wzh")
+    window.details_button.click()
     wait_for_jobs(window)
     assert [entry["id"] for entry in previews[0]["entries"]] == [IDS[0]]
     assert snapshot(window.home) == before
@@ -914,8 +920,10 @@ def test_single_click_previews_only_active_without_writing(window, monkeypatch):
     assert not window.checked
     assert not can_preview(window, "wzh")
     click_provider(window, "wzh")
-    assert window.worker is None
+    assert window.target.choice is None and window.worker is None
     click_provider(window, "openai")
+    assert window.target.choice == "openai" and not dialogs and window.worker is None
+    window.details_button.click()
     wait_for_jobs(window)
     assert len(dialogs) == 1
     message = "\n".join(dialogs[0])
@@ -933,6 +941,7 @@ def test_single_without_checkbox_applies_and_restores_only_chat(window, monkeypa
     assert window.selected_ids() == [IDS[3]]
     assert not window.checked
     click_provider(window, "seu")
+    window.apply_button.click()
     wait_for_jobs(window)
     assert window.last_result["state"] == "committed"
     assert window.rows[IDS[3]]["provider"] == "seu"
@@ -959,12 +968,15 @@ def test_batch_across_scopes_never_falls_back_to_active_row(window, monkeypatch)
     QTest.keyClick(window.tree, Qt.Key.Key_Space)
     assert window.checked == {IDS[0], IDS[3]}
     click_provider(window, "wzh")
+    assert "1 个已在使用" in window.plan_summary.text()
+    assert "被筛选隐藏" in window.plan_note.text()
+    window.apply_button.click()
     wait_for_jobs(window)
     assert previews == [[IDS[0], IDS[3]]]
     window.clear_button.click()
     assert not window.selected_ids()
     click_provider(window, "seu")
-    assert window.worker is None
+    assert window.target.choice is None and window.worker is None
     click_session(window, IDS[3])
     assert not window.checked
     assert window.selected_ids() == [IDS[3]]
@@ -980,21 +992,23 @@ def test_provider_search_keyboard_and_disabled_current(window):
     window.loaded(data)
     assert window.provider_search.isVisible()
     requested = []
-    window.target.requested.disconnect(window.make_preview)
+    window.target.requested.disconnect()
     window.target.requested.connect(requested.append)
     window.provider_search.setText("STUDIO-test")
     assert [key for key in window.target.providers if can_preview(window, key)] == ["studio-test"]
     window.provider_search.setFocus()
     QTest.keyClick(window.provider_search, Qt.Key.Key_Return)
     QTest.keyClick(window.target, Qt.Key.Key_Return)
+    assert window.target.choice == "studio-test" and requested == []
+    QTest.keyClick(window.target, Qt.Key.Key_Return)
     assert requested == ["studio-test"]
     window.provider_search.setText("找不到")
     assert window.no_providers.isVisible()
     window.provider_search.clear()
     click_provider(window, "openai")
-    assert requested == ["studio-test"]
+    assert window.target.choice == "studio-test"
     click_provider(window, "another")
-    assert requested == ["studio-test", "another"]
+    assert window.target.choice == "another"
 
 
 def test_search_pending_prevents_stale_preview(window):
@@ -1057,12 +1071,110 @@ def test_colliding_names_and_provider_ids_use_stable_ids(window):
     data = window.data
     data["providers"][1]["name"] = data["providers"][2]["name"] = "Shared"
     window.loaded(data)
-    requested = []
-    window.target.requested.disconnect(window.make_preview)
-    window.target.requested.connect(requested.append)
+    chosen = []
+    window.target.chosen.connect(chosen.append)
     click_provider(window, "wzh")
     click_provider(window, "seu")
-    assert requested == ["wzh", "seu"]
+    assert chosen == ["wzh", "seu"]
+
+
+def test_inline_confirm_commits_without_dialog_when_safe(window, monkeypatch):
+    window.data["running"] = []
+    window.update_banner()
+    dialogs = []
+    monkeypatch.setattr(QDialog, "exec", lambda self: dialogs.append(self) or QDialog.DialogCode.Rejected)
+    monkeypatch.setattr(QMessageBox, "information", lambda *args: QMessageBox.StandardButton.Ok)
+    click_session(window, IDS[0], box=True)
+    click_session(window, IDS[3], box=True)
+    assert "1 条在用" in window.target.providers["wzh"].data(Qt.ItemDataRole.AccessibleDescriptionRole)
+    click_provider(window, "wzh")
+    assert window.plan_box.isVisible()
+    assert "将 1 个会话切换到 WZH API，1 个已在使用" == window.plan_summary.text()
+    window.apply_button.click()
+    wait_for_jobs(window)
+    assert not dialogs
+    assert window.last_result["state"] == "committed"
+    assert window.rows[IDS[0]]["provider"] == "wzh"
+
+
+def test_only_provider_actions_and_config_auto_reload(window, monkeypatch):
+    cfg = window.home / "config.toml"
+    cfg.write_text('model_provider = "openai"\n', encoding="utf-8")
+    window.reload_providers()
+    assert window.only_current.isVisible()
+    assert window.config_button.isVisible() and window.template_button.isVisible()
+    opened = []
+    monkeypatch.setattr("provider_switcher.gui.QDesktopServices.openUrl", lambda url: opened.append(url.toLocalFile()) or True)
+    window.config_button.click()
+    assert len(opened) == 1 and os.path.normpath(opened[0]) == str(cfg)
+    window.template_button.click()
+    text = QApplication.clipboard().text()
+    assert "[model_providers.my-provider]" in text and "env_key" in text
+    assert window.template_button.text() == "已复制模板"
+    # 编辑中途语法错误时不清空现有列表。
+    cfg.write_text('[model_providers.broken\n', encoding="utf-8")
+    window.reload_providers()
+    assert window.configured_providers == {"openai"}
+    assert "暂时无法读取" in window.status.text()
+    # 保存有效配置后自动刷新出新服务商。
+    cfg.write_text('[model_providers.studio]\nname = "Studio API"\n', encoding="utf-8")
+    window.reload_providers()
+    assert "studio" in window.target.providers
+    assert not window.only_current.isVisible()
+
+
+def test_unconfigured_providers_are_shown_disabled_and_readonly(window):
+    window.data["providers"] = window.data["providers"][:1]
+    window.loaded(window.data)
+    # 历史会话中的 wzh 和 seu 会以灰色未配置项展示，但不可选为目标。
+    assert "wzh" in window.target.providers and "seu" in window.target.providers
+    assert not can_preview(window, "wzh") and not can_preview(window, "seu")
+    assert "未配置" in window.target.providers["wzh"].data(Qt.ItemDataRole.AccessibleDescriptionRole)
+    assert window.only_current.isVisible()
+    click_provider(window, "wzh")
+    assert window.target.choice is None
+    window.scopes["chat"].click()
+    assert "当前使用，未配置" in window.target.providers["wzh"].data(Qt.ItemDataRole.AccessibleDescriptionRole)
+    assert can_preview(window, "openai") and not can_preview(window, "wzh")
+
+
+def test_context_menu_switches_session_and_project_with_undo_toast(window):
+    before = snapshot(window.home)
+    window.data["running"] = []
+    window.update_banner()
+    # 右键单个会话：切换并验证就近撤销提示条。
+    menu = window.build_tree_menu(window.items[IDS[0]])
+    assert menu is not None
+    sub = menu.actions()[0].menu()
+    assert sub.title() == "切换到"
+    openai_act = next(a for a in sub.actions() if "OpenAI" in a.text())
+    wzh_act = next(a for a in sub.actions() if "WZH" in a.text())
+    assert not openai_act.isEnabled() and wzh_act.isEnabled()
+    wzh_act.trigger()
+    wait_for_jobs(window)
+    assert window.rows[IDS[0]]["provider"] == "wzh"
+    assert window.toast.isVisible() and window.undo_button.isVisible()
+    # 点击撤销条直接恢复，且完全回到初始快照。
+    window.undo_button.click()
+    wait_for_jobs(window)
+    assert window.rows[IDS[0]]["provider"] == "openai"
+    assert window.toast.isVisible() and not window.undo_button.isVisible()
+    assert snapshot(window.home) == before
+    window.toast_close.click()
+    assert not window.toast.isVisible()
+    # 右键项目文件夹：批量切换该项目下所有会话。
+    folder = window.items[IDS[0]].parent()
+    project_menu = window.build_tree_menu(folder)
+    project_sub = project_menu.actions()[0].menu()
+    assert "项目" in project_sub.title()
+    next(a for a in project_sub.actions() if "SEU" in a.text()).trigger()
+    wait_for_jobs(window)
+    assert window.rows[IDS[0]]["provider"] == "seu"
+    # 勾选多条后右键其中一条：作用域自动覆盖全部已勾选会话。
+    click_session(window, IDS[0], box=True)
+    click_session(window, IDS[3], box=True)
+    batch_menu = window.build_tree_menu(window.items[IDS[0]])
+    assert "已选 2 个会话" in batch_menu.actions()[0].menu().title()
 
 
 def test_subagent_cycle_and_cross_group_links_do_not_hide_rows(window):

@@ -35,6 +35,8 @@ QTextEdit#fullTitle { background: transparent; border: none; padding: 0; selecti
 QFrame#tabs { background: #dae2f0; border-radius: 10px; }
 QFrame#scope { background: #edf1f7; border-radius: 10px; }
 QFrame#summary { background: white; border-radius: 16px; }
+QFrame#toast { background: #e8f7f1; border: 1px solid #bce6d7; border-radius: 10px; }
+QLabel#toastText { color: #08634a; font-size: 13px; font-weight: bold; }
 QLabel#context { font-size: 14px; font-weight: bold; }
 QLabel#warning { color: #99500b; font-size: 13px; }
 QFrame#rule { background: #e9edf4; max-height: 1px; min-height: 1px; }
@@ -310,14 +312,15 @@ class Switch(QCheckBox):
 
 
 class ProviderPicker(QListWidget):
-    """Each available service is an action. Browsing the list never changes a target."""
+    """单击只选中目标服务商；在已选中的行上按回车才请求切换。"""
 
-    requested = Signal(str)
+    chosen = Signal(str)  # 选中的目标变化，空字符串表示未选择
+    requested = Signal(str)  # 键盘确认切换到已选中的目标
 
     def __init__(self):
         super().__init__()
         self.setObjectName("providers")
-        self.setAccessibleName("选择服务商，按回车预览变更")
+        self.setAccessibleName("选择目标服务商，再次按回车确认切换")
         self.setSelectionMode(self.SelectionMode.NoSelection)
         self.setMouseTracking(True)
         self.setUniformItemSizes(True)
@@ -327,6 +330,7 @@ class ProviderPicker(QListWidget):
         self.itemClicked.connect(self.activate)
         self.compact = False
         self.providers = {}
+        self.choice = None
         self.row_height = 40
 
     def populate(self, providers):
@@ -334,12 +338,32 @@ class ProviderPicker(QListWidget):
         self.providers.clear()
         for provider in providers:
             key = provider["id"]
+            configured = bool(provider.get("configured", True))
             name = " ".join(provider["name"].split()) or key
             item = QListWidgetItem(name, self)
             item.setData(ROLE, key)
-            item.setToolTip(name if name == key else f"{name}\n{key}")
+            item.setData(ROLE + 3, configured)
+            tip = name if name == key else f"{name}\n{key}"
+            if not configured:
+                tip += "\n未在 config.toml 中配置，仅显示历史会话来源"
+            item.setToolTip(tip)
             self.providers[key] = item
+        if self.choice not in self.providers or not self.providers[self.choice].data(ROLE + 3):
+            self.clear_choice()
         self.fit_rows()
+
+    def choice_name(self):
+        return self.providers[self.choice].text() if self.choice in self.providers else ""
+
+    def choose(self, key):
+        if key == self.choice:
+            return
+        self.choice = key or None
+        self.viewport().update()
+        self.chosen.emit(self.choice or "")
+
+    def clear_choice(self):
+        self.choose(None)
 
     def fit_rows(self):
         visible = sum(not item.isHidden() for item in self.providers.values())
@@ -354,21 +378,36 @@ class ProviderPicker(QListWidget):
         self.scrollToTop()
         self.reset_cursor()
 
-    def set_scope(self, providers, available):
+    def set_scope(self, counts, available):
+        """counts：所选会话中各服务商的使用条数。"""
+        counts = dict(counts)
         for key, item in self.providers.items():
-            current = providers == {key}
-            mixed = key in providers and not current
-            action = "部分已用，预览切换" if mixed else "预览切换"
-            if current:
+            configured = bool(item.data(ROLE + 3))
+            current = set(counts) == {key}
+            used = 0 if current else counts.get(key, 0)
+            enabled = configured and available and not current
+            if not configured:
+                if current:
+                    action = "当前使用，未配置"
+                elif used:
+                    action = f"{used} 条在用，未配置"
+                else:
+                    action = "未配置"
+            elif current:
                 action = "当前使用"
             elif not available:
                 action = "不可切换"
+            else:
+                action = (f"{used} 条在用，" if used else "") + "可选择"
             item.setData(ROLE + 1, current)
+            item.setData(ROLE + 2, used)
             item.setData(Qt.ItemDataRole.AccessibleDescriptionRole, f"{key} {action}")
             flags = Qt.ItemFlag.ItemIsSelectable
-            if available and not current:
+            if enabled:
                 flags |= Qt.ItemFlag.ItemIsEnabled
             item.setFlags(flags)
+        if self.choice and not self.providers[self.choice].flags() & Qt.ItemFlag.ItemIsEnabled:
+            self.clear_choice()
         self.reset_cursor()
         self.viewport().update()
 
@@ -378,6 +417,10 @@ class ProviderPicker(QListWidget):
             self.focus_first()
 
     def focus_first(self):
+        chosen = self.providers.get(self.choice)
+        if chosen and not chosen.isHidden():
+            self.setCurrentItem(chosen)
+            return
         for item in self.providers.values():
             if not item.isHidden() and item.flags() & Qt.ItemFlag.ItemIsEnabled:
                 self.setCurrentItem(item)
@@ -390,12 +433,17 @@ class ProviderPicker(QListWidget):
 
     def activate(self, item):
         if item and not item.isHidden() and item.flags() & Qt.ItemFlag.ItemIsEnabled:
-            self.requested.emit(item.data(ROLE))
+            self.choose(item.data(ROLE))
 
     def keyPressEvent(self, event):
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
-            if not event.isAutoRepeat():
-                self.activate(self.currentItem())
+            item = self.currentItem()
+            if not event.isAutoRepeat() and item and item.flags() & Qt.ItemFlag.ItemIsEnabled:
+                # 第一次回车选中，对已选中的行再按回车才请求切换。
+                if item.data(ROLE) == self.choice and event.key() != Qt.Key.Key_Space:
+                    self.requested.emit(self.choice)
+                else:
+                    self.activate(item)
             return
         super().keyPressEvent(event)
 
@@ -414,6 +462,9 @@ class ProviderDelegate(QStyledItemDelegate):
         key = index.data(ROLE)
         name = index.data()
         current = index.data(ROLE + 1)
+        used = index.data(ROLE + 2) or 0
+        configured = index.data(ROLE + 3) is not False
+        chosen = key == self.parent().choice
         enabled = bool(option.state & QStyle.StateFlag.State_Enabled)
         focused = bool(option.state & QStyle.StateFlag.State_HasFocus)
         hot = enabled and (focused or option.state & QStyle.StateFlag.State_MouseOver)
@@ -421,33 +472,56 @@ class ProviderDelegate(QStyledItemDelegate):
         p.save()
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setClipRect(rect)
-        p.setPen(stroke("#8fc0ff", 1) if focused and enabled else NO_PEN)
-        p.setBrush(QColor("#e5f1ff" if hot else "#f3f6fb"))
-        p.drawRoundedRect(rect, 9, 9)
+        if chosen and enabled:
+            p.setPen(stroke(BLUE, 1.4))
+            p.setBrush(QColor("#e5f1ff"))
+        else:
+            p.setPen(stroke("#8fc0ff", 1) if focused and enabled else NO_PEN)
+            p.setBrush(QColor("#edf5ff" if hot else "#f3f6fb"))
+        p.drawRoundedRect(QRectF(rect).adjusted(.7, .7, -.7, -.7), 9, 9)
         x, y = rect.left(), rect.center().y()
-        glyph("cloud" if key == "openai" else "server", "#087e77" if key == "openai" else "#725acf").paint(
+        icon_color = "#8c97aa" if not configured else "#087e77" if key == "openai" else "#725acf"
+        glyph("cloud" if key == "openai" else "server", icon_color).paint(
             p, QRect(x + 9, y - 8, 17, 17))
         font = QFont(option.font)
         font.setPixelSize(13)
         p.setFont(font)
-        hint = "当前使用" if current else "预览切换" if enabled else ""
         right = rect.right() - 8
-        if hint:
+        if not configured:
+            hint = "当前 · 未配置" if current else f"{used} 条在用 · 未配置" if used else "未配置"
+            hint_width = p.fontMetrics().horizontalAdvance(hint)
+            p.setPen(QColor("#965313" if current else MUTED))
+            p.drawText(QRect(right - hint_width, rect.top(), hint_width, rect.height()), LEFT, hint)
+            right -= hint_width + 8
+        elif current:
+            hint = "当前使用"
             hint_width = p.fontMetrics().horizontalAdvance(hint)
             hint_box = QRect(right - hint_width - 19, rect.top(), hint_width, rect.height())
-            color = "#087558" if current else "#0969da"
-            p.setPen(QColor(color))
+            p.setPen(QColor("#087558"))
             p.drawText(hint_box, LEFT, hint)
-            p.setPen(stroke(color, 1.7))
-            if current:
-                line(p, (right - 12, y), (right - 8, y + 4), (right - 1, y - 4))
-            else:
-                line(p, (right - 8, y - 4), (right - 4, y), (right - 8, y + 4))
+            p.setPen(stroke("#087558", 1.7))
+            line(p, (right - 12, y), (right - 8, y + 4), (right - 1, y - 4))
             right = hint_box.left() - 8
+        elif enabled:
+            # 单选圆点：空心表示可选，实心表示已选中的目标。
+            p.setPen(stroke(BLUE if chosen else "#9aa7bb", 1.5))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawEllipse(QPointF(right - 7, y), 7, 7)
+            if chosen:
+                p.setPen(NO_PEN)
+                p.setBrush(QColor(BLUE))
+                p.drawEllipse(QPointF(right - 7, y), 3.6, 3.6)
+            right -= 22
+            if used:
+                hint = f"{used} 条在用"
+                hint_width = p.fontMetrics().horizontalAdvance(hint)
+                p.setPen(QColor(MUTED))
+                p.drawText(QRect(right - hint_width, rect.top(), hint_width, rect.height()), LEFT, hint)
+                right -= hint_width + 8
         box = QRect(x + 34, rect.top(), right - x - 34, rect.height())
         font.setPixelSize(14)
         p.setFont(font)
-        p.setPen(QColor("#1d2536" if enabled or current else MUTED))
+        p.setPen(QColor("#1d2536" if configured and (enabled or current) else MUTED))
         show_id = name.casefold() != key.casefold()
         width = box.width()
         if show_id:

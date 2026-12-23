@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 from pathlib import Path
+import subprocess
 import sys
 
-from PySide6.QtCore import QEvent, QSize, Qt, QThread, QTimer, QSettings, QSignalBlocker, QUrl
+from PySide6.QtCore import QEvent, QFileSystemWatcher, QSize, Qt, QThread, QTimer, QSettings, QSignalBlocker, QUrl
 from PySide6.QtGui import (
     QAction, QColor, QFont, QIcon, QShortcut, QKeySequence, QDesktopServices,
 )
@@ -26,6 +28,15 @@ from .widgets import (
 )
 
 MAX_WIDGET_SIZE = 16_777_215  # Qt's unrestricted widget dimension (QWIDGETSIZE_MAX).
+
+# 复制到剪贴板的服务商配置模板，只写环境变量名，不包含任何密钥。
+CONFIG_TEMPLATE = """\
+[model_providers.my-provider]
+name = "My Provider"
+base_url = "https://api.example.com/v1"
+env_key = "MY_PROVIDER_API_KEY"
+wire_api = "responses"
+"""
 
 
 def rule():
@@ -147,9 +158,26 @@ class MainWindow(QMainWindow):
         self.filtering = False
         self.items = {}
         self.rows = {}
+        self.configured_providers = set()
         self.pending_ops = []
         self.last_result = None
+        self.undo_op_id = None
         self.build_ui()
+        # 切换/恢复后的就近提示条定时收起。
+        self.toast_timer = QTimer(self)
+        self.toast_timer.setSingleShot(True)
+        self.toast_timer.setInterval(10000)
+        self.toast_timer.timeout.connect(self.dismiss_toast)
+        # config.toml 保存后自动重新读取服务商列表，无需手动按 F5。
+        self.config_timer = QTimer(self)
+        self.config_timer.setSingleShot(True)
+        self.config_timer.setInterval(500)
+        self.config_timer.timeout.connect(self.reload_providers)
+        self.config_watcher = QFileSystemWatcher(self)
+        self.config_watcher.fileChanged.connect(lambda _: self.config_timer.start())
+        self.template_timer = QTimer(self)
+        self.template_timer.setSingleShot(True)
+        self.template_timer.timeout.connect(lambda: self.template_button.setText("复制配置模板"))
         QShortcut(QKeySequence("Ctrl+F"), self, self.focus_search)
         QShortcut(QKeySequence("F5"), self, self.refresh)
         copy_shortcut = QShortcut(QKeySequence("Ctrl+C"), self.tree, self.copy_id)
@@ -369,6 +397,8 @@ class MainWindow(QMainWindow):
         self.tree.itemExpanded.connect(self.remember_folder)
         self.tree.itemCollapsed.connect(self.remember_folder)
         self.tree.more_requested.connect(self.show_more)
+        self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.tree.customContextMenuRequested.connect(self.show_tree_menu)
         lv.addWidget(self.tree, 1)
         self.empty = QWidget()
         message = QVBoxLayout(self.empty)
@@ -505,7 +535,8 @@ class MainWindow(QMainWindow):
         context.addWidget(self.current_provider)
         cv.addLayout(context)
         self.target = ProviderPicker()
-        self.target.requested.connect(self.make_preview)
+        self.target.chosen.connect(lambda _: self.update_plan())
+        self.target.requested.connect(lambda _: self.apply_choice())
         self.provider_search.textChanged.connect(self.filter_providers)
         self.provider_search.returnPressed.connect(self.target.setFocus)
         cv.addWidget(self.target)
@@ -514,10 +545,68 @@ class MainWindow(QMainWindow):
         self.no_providers.setWordWrap(True)
         self.no_providers.hide()
         cv.addWidget(self.no_providers)
-        self.only_current = label("在 config.toml 添加其他服务商后，按 F5 刷新。", "muted")
-        self.only_current.setWordWrap(True)
+        self.idle_hint = label("选择目标服务商后，这里会显示变更摘要。", "muted")
+        self.idle_hint.setWordWrap(True)
+        self.idle_hint.hide()
+        cv.addWidget(self.idle_hint)
+        # 变更摘要：在卡片内直接确认，只有高风险情况才弹窗。
+        self.plan_box = QFrame()
+        plan = QVBoxLayout(self.plan_box)
+        plan.setContentsMargins(0, 2, 0, 0)
+        plan.setSpacing(5)
+        self.plan_summary = label("", "context")
+        self.plan_summary.setWordWrap(True)
+        plan.addWidget(self.plan_summary)
+        self.plan_note = label("", "muted")
+        self.plan_note.setWordWrap(True)
+        plan.addWidget(self.plan_note)
+        actions = QHBoxLayout()
+        self.details_button = button("查看明细", self.show_details, kind="link")
+        self.details_button.setToolTip("在对话框中逐条核对会话、当前与目标服务商")
+        actions.addWidget(self.details_button)
+        actions.addStretch()
+        self.apply_button = button("确认切换", self.apply_choice, True)
+        actions.addWidget(self.apply_button)
+        plan.addLayout(actions)
+        self.plan_box.hide()
+        cv.addWidget(self.plan_box)
+        # 只有一个服务商时，给出可以直接操作的入口。
+        self.only_current = QFrame()
+        setup = QVBoxLayout(self.only_current)
+        setup.setContentsMargins(0, 0, 0, 0)
+        setup.setSpacing(4)
+        hint = label("目前只有这一个服务商。在 config.toml 中添加 [model_providers.<ID>] 并保存，列表会自动刷新。", "muted")
+        hint.setWordWrap(True)
+        setup.addWidget(hint)
+        links = QHBoxLayout()
+        links.setSpacing(4)
+        self.config_button = button("打开 config.toml", self.open_config, kind="link", icon="folder")
+        self.template_button = button("复制配置模板", self.copy_template, kind="link", icon="copy")
+        self.template_button.setToolTip(CONFIG_TEMPLATE.strip())
+        links.addWidget(self.config_button)
+        links.addWidget(self.template_button)
+        links.addStretch()
+        setup.addLayout(links)
         self.only_current.hide()
         cv.addWidget(self.only_current)
+        # 切换或恢复完成后的非阻塞提示条，支持就近一键撤销。
+        self.toast = QFrame()
+        self.toast.setObjectName("toast")
+        toast_bar = QHBoxLayout(self.toast)
+        toast_bar.setContentsMargins(10, 6, 8, 6)
+        toast_bar.setSpacing(6)
+        self.toast_label = label("", "toastText")
+        self.toast_label.setWordWrap(True)
+        toast_bar.addWidget(self.toast_label, 1)
+        self.undo_button = button("撤销", self.undo_last, kind="link")
+        self.undo_button.setToolTip("立即从本次切换的备份恢复")
+        toast_bar.addWidget(self.undo_button)
+        self.toast_close = button("×", self.dismiss_toast, kind="tool")
+        self.toast_close.setAccessibleName("关闭提示")
+        self.toast_close.setFixedWidth(24)
+        toast_bar.addWidget(self.toast_close)
+        self.toast.hide()
+        cv.addWidget(self.toast)
 
     def filter_providers(self, query):
         self.target.filter_names(query)
@@ -526,6 +615,65 @@ class MainWindow(QMainWindow):
         self.no_providers.setVisible(not found)
         self.no_providers.setText("没有匹配的服务商" if query else "没有可用的服务商")
         self.no_providers.setFixedHeight(self.target.height())
+
+    def apply_providers(self, providers):
+        configured = [dict(p, configured=True) for p in providers]
+        self.configured_providers = {p["id"] for p in configured}
+        # 将历史会话里出现过、但当前 config.toml 未配置的服务商以只读灰色项展示。
+        extras = sorted({r["provider"] for r in self.data.get("threads", [])
+                         if r.get("provider") and r["provider"] not in self.configured_providers})
+        combined = configured + [{"id": key, "name": key, "configured": False} for key in extras]
+        self.target.populate(combined)
+        many = self.target.count() > 4
+        self.provider_search.setVisible(many)
+        if not many:
+            self.provider_search.clear()
+        self.filter_providers(self.provider_search.text())
+
+    def watch_config(self):
+        path = str(self.home / "config.toml")
+        stale = [p for p in self.config_watcher.files() if p != path]
+        if stale:
+            self.config_watcher.removePaths(stale)
+        # 编辑器原子保存会替换文件，监视会失效，需要重新加入。
+        if path not in self.config_watcher.files() and Path(path).is_file():
+            self.config_watcher.addPath(path)
+
+    def reload_providers(self):
+        if self.worker or QApplication.activeModalWidget():
+            self.config_timer.start()
+            return
+        self.watch_config()
+        try:
+            providers = list(core.providers(self.home).values())
+        except core.SwitchError as e:
+            # 编辑中途或语法有误时保留原列表。
+            self.status.setText(f"config.toml 暂时无法读取：{e}")
+            return
+        if providers == self.data.get("providers"):
+            return
+        self.data["providers"] = providers
+        self.apply_providers(providers)
+        self.update_selection()
+        self.status.setText(f"已重新读取 config.toml，共 {len(providers)} 个服务商")
+
+    def open_config(self):
+        path = self.home / "config.toml"
+        if not path.is_file():
+            QMessageBox.warning(self, "找不到配置文件", f"{path} 不存在。")
+            return
+        if QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
+            return
+        try:
+            # .toml 没有关联程序时退回到记事本。
+            subprocess.Popen(["notepad.exe", str(path)])
+        except OSError as e:
+            QMessageBox.warning(self, "无法打开配置文件", f"{path}\n\n{e}")
+
+    def copy_template(self):
+        QApplication.clipboard().setText(CONFIG_TEMPLATE)
+        self.template_button.setText("已复制模板")
+        self.template_timer.start(1400)
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -673,6 +821,7 @@ class MainWindow(QMainWindow):
         self.banner.setToolTip("、".join(running) if running else self.banner.text())
         self.banner.setWordWrap(bool(self.pending_ops or error))
         self.banner.setStyleSheet("color: #965313;" if attention else "color: #087558;")
+        self.update_plan()
 
     def request_exit(self):
         if self.worker or not self.exit_shortcut.isEnabled():
@@ -725,11 +874,8 @@ class MainWindow(QMainWindow):
         self.provider_filter.setCurrentIndex(max(0, self.provider_filter.findData(old_filter)))
         self.provider_filter.blockSignals(False)
         self.provider_filter.setToolTip(self.provider_filter.currentText())
-        self.target.populate(data["providers"])
-        self.provider_search.setVisible(self.target.count() > 4)
-        if self.target.count() <= 4:
-            self.provider_search.clear()
-        self.filter_providers(self.provider_search.text())
+        self.apply_providers(data["providers"])
+        self.watch_config()
         self.render_tree()
         if had_checks and not self.checked:
             self.tree.setCurrentItem(None)
@@ -867,11 +1013,12 @@ class MainWindow(QMainWindow):
 
     def update_selection(self):
         ids = self.selected_ids()
-        current = {self.rows[tid]["provider"] for tid in ids}
+        counts = Counter(self.rows[tid]["provider"] for tid in ids)
+        current = set(counts)
         row = self.current_row()
         self.clear_button.setVisible(bool(self.checked))
         self.current_provider.setVisible(not self.checked and bool(row) and
-                                         (bool(row["error"]) or row["provider"] not in self.target.providers
+                                         (bool(row["error"]) or row["provider"] not in self.configured_providers
                                           or self.target.count() > (2 if self.compact else 4)))
         if self.checked:
             hidden = len(self.checked - self.filtered_ids)
@@ -883,13 +1030,48 @@ class MainWindow(QMainWindow):
                 title += f"（{limited} 个未展开）"
         elif row:
             title = " ".join(row["name"].split())
-            prefix = "当前 · " if row["provider"] in self.target.providers else "已移除 · "
+            prefix = "当前 · " if row["provider"] in self.configured_providers else "已移除 · "
             self.current_provider.setText(row["error"] or prefix + row["provider"])
         else:
             title = "请先选择一个会话"
         self.selection_label.setText(title, full_text=row["name"] if row and not self.checked else title)
-        self.only_current.setVisible(len(self.target.providers) == 1 and current == set(self.target.providers))
-        self.target.set_scope(current, bool(ids) and not self.pending_ops and not self.worker)
+        self.only_current.setVisible(len(self.configured_providers) == 1 and current == self.configured_providers)
+        self.target.set_scope(counts, bool(ids) and not self.pending_ops and not self.worker)
+        self.update_plan()
+
+    def update_plan(self):
+        if not hasattr(self, "plan_box"):
+            return
+        key = self.target.choice
+        ids = [tid for tid in self.selected_ids() if tid in self.rows]
+        selectable = any(item.flags() & Qt.ItemFlag.ItemIsEnabled for item in self.target.providers.values())
+        self.idle_hint.setVisible(selectable and not key)
+        self.plan_box.setVisible(bool(key and ids))
+        if not key or not ids:
+            return
+        name = self.target.choice_name()
+        changed = sum(self.rows[tid]["provider"] != key for tid in ids)
+        notes = []
+        if len(ids) == 1:
+            row = self.rows[ids[0]]
+            summary = f"{row['provider']}  →  {name}"
+            notes.append(f"保留模型 {row['model']}，写入前自动备份。")
+        else:
+            summary = f"将 {changed} 个会话切换到 {name}"
+            if len(ids) > changed:
+                summary += f"，{len(ids) - changed} 个已在使用"
+            notes.append("保留各会话的原模型，写入前自动备份。")
+        hidden = len(self.checked - self.filtered_ids)
+        if hidden:
+            notes.append(f"包含 {hidden} 个被筛选隐藏的会话，切换前会再次确认。")
+        if self.data.get("running"):
+            notes.append("Codex 仍在运行，请先退出再切换。")
+        self.plan_summary.setText(summary)
+        self.plan_note.setText("\n".join(notes))
+        self.apply_button.setText(f"切换 {changed} 个会话" if len(ids) > 1 else "确认切换")
+        ready = changed > 0 and not self.pending_ops and not self.worker
+        self.apply_button.setEnabled(ready)
+        self.details_button.setEnabled(ready)
 
     def clear_selection(self):
         self.set_checks(self.checked, False)
@@ -947,16 +1129,110 @@ class MainWindow(QMainWindow):
                 self.scroll.ensureWidgetVisible(self.fields["check"])
         self.run_job("正在核对会话文件与历史索引…", lambda: core.preview(self.home, [r["id"]], target), done)
 
+    def can_switch(self, ids, target):
+        return bool(ids and target and not self.worker and not self.pending_ops and target in self.configured_providers
+                    and any(self.rows[tid]["provider"] != target for tid in ids))
+
     def make_preview(self, target):
         # The list may still show the old result while the search is debouncing.
         if self.search_timer.isActive():
             self.render_tree()
             return
         ids = self.selected_ids()
-        if (not ids or self.worker or self.pending_ops or target not in self.target.providers
-                or all(self.rows[tid]["provider"] == target for tid in ids)):
+        if not self.can_switch(ids, target):
             return
         self.run_job("正在生成变更清单并核对历史索引…", lambda: core.preview(self.home, ids, target), self.show_preview)
+
+    def show_details(self):
+        self.make_preview(self.target.choice)
+
+    def switch_ids(self, ids, target, *, has_hidden=False):
+        """对指定会话集执行切换：先重新校验，安全时直接提交，有风险时弹窗确认。"""
+        if self.search_timer.isActive():
+            self.render_tree()
+            return
+        if not self.can_switch(ids, target):
+            return
+        expected = sum(self.rows[tid]["provider"] != target for tid in ids)
+        confirm = has_hidden or bool(self.data.get("running"))
+
+        def review(plan):
+            if confirm or plan["count"] != expected:
+                self.show_preview(plan)
+            else:
+                self.commit(plan)
+        self.run_job("正在核对变更清单与历史索引…", lambda: core.preview(self.home, ids, target), review)
+
+    def apply_choice(self):
+        """卡片内确认：对当前所选会话切换到已选目标。"""
+        self.switch_ids(self.selected_ids(), self.target.choice, has_hidden=bool(self.checked - self.filtered_ids))
+
+    def build_tree_menu(self, item):
+        """为会话或项目文件夹构建右键快捷菜单。"""
+        if not item or self.worker:
+            return None
+        tid = item.data(0, ROLE)
+        kind = item.data(0, ROLE + 2)
+        ids = []
+        sub_title = "切换到"
+        has_hidden = False
+        if tid and tid in self.rows:
+            row = self.rows[tid]
+            if not row["error"]:
+                if tid in self.checked:
+                    ids = sorted(self.checked)
+                    sub_title = f"切换到（已选 {len(ids)} 个会话）"
+                    has_hidden = bool(self.checked - self.filtered_ids)
+                else:
+                    ids = [tid]
+        elif kind == "folder":
+            project_id = item.data(0, ROLE + 3)
+            if project_id in self.project_checks:
+                _, project_ids = self.project_checks[project_id]
+                ids = sorted(project_ids)
+                sub_title = f"切换到（项目 · {len(ids)} 个会话）"
+        else:
+            return None
+
+        menu = QMenu(self)
+        menu.setObjectName("trayMenu")
+        if ids and not self.pending_ops:
+            sub = QMenu(sub_title, menu)
+            sub.setObjectName("trayMenu")
+            menu.addMenu(sub)
+            for p in self.data.get("providers", []):
+                key = p["id"]
+                name = " ".join(p["name"].split()) or key
+                changed = sum(self.rows[i]["provider"] != key for i in ids)
+                if changed == 0:
+                    action = sub.addAction(f"{name}（当前使用）")
+                    action.setEnabled(False)
+                else:
+                    text = f"{name}（切换 {changed} 条）" if len(ids) > 1 and changed < len(ids) else name
+                    action = sub.addAction(text)
+                    action.triggered.connect(
+                        lambda _=False, target=key, batch=list(ids), hidden=has_hidden:
+                        self.switch_ids(batch, target, has_hidden=hidden))
+        if tid and tid in self.rows:
+            if not menu.isEmpty():
+                menu.addSeparator()
+            copy_act = menu.addAction("复制任务 ID")
+            copy_act.triggered.connect(lambda _=False, session_id=tid: QApplication.clipboard().setText(session_id))
+        return None if menu.isEmpty() else menu
+
+    def show_tree_menu(self, pos):
+        item = self.tree.itemAt(pos)
+        menu = self.build_tree_menu(item)
+        if not menu:
+            return
+        menu.exec(self.tree.viewport().mapToGlobal(pos))
+        menu.deleteLater()
+
+    def commit(self, plan):
+        if plan["count"] > 0:
+            self.run_job("正在备份并应用变更，请保持 Codex 退出…",
+                         lambda: core.switch(self.home, [e["id"] for e in plan["entries"]], plan["target"], plan["token"]),
+                         self.applied)
 
     def show_preview(self, plan):
         dialog = QDialog(self)
@@ -1044,15 +1320,37 @@ class MainWindow(QMainWindow):
         layout.addLayout(buttons)
         accepted = dialog.exec() == QDialog.DialogCode.Accepted
         dialog.deleteLater()
-        if accepted and plan["count"] > 0:
-            self.run_job("正在备份并应用变更，请保持 Codex 退出…",
-                         lambda: core.switch(self.home, [e["id"] for e in entries], plan["target"], plan["token"]),
-                         self.applied)
+        if accepted:
+            self.commit(plan)
+
+    def show_toast(self, result):
+        self.toast_timer.stop()
+        can_undo = result.get("state") == "committed" and bool(result.get("id"))
+        self.undo_op_id = result["id"] if can_undo else None
+        self.toast_label.setText(result.get("message", "操作完成"))
+        self.toast.setToolTip("备份：" + result["backup"] if "backup" in result else "")
+        self.undo_button.setVisible(can_undo)
+        self.toast.show()
+        self.toast_timer.start()
+
+    def dismiss_toast(self):
+        self.toast_timer.stop()
+        self.undo_op_id = None
+        self.toast.hide()
+
+    def undo_last(self):
+        op_id = self.undo_op_id
+        if self.worker or not op_id:
+            return
+        self.dismiss_toast()
+        self.run_job("正在验证备份并恢复，请保持 Codex 退出…",
+                     lambda: core.restore(self.home, op_id), self.applied)
 
     def applied(self, result):
         self.last_result = result
-        QMessageBox.information(self, "操作完成", result["message"] + ("\n\n备份：" + result["backup"] if "backup" in result else ""))
+        self.target.clear_choice()
         self.clear_selection()
+        self.show_toast(result)
         self.refresh()
 
     def show_operations(self):
@@ -1107,6 +1405,7 @@ class MainWindow(QMainWindow):
         if path:
             self.home = core.home_path(path)
             self.clear_selection()
+            self.dismiss_toast()
             self.folder_expansion.clear()
             self.full_projects.clear()
             self.last_session.clear()

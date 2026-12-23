@@ -7,7 +7,7 @@
 <p align="center">在 Windows 上为已有的 Codex 会话切换服务商，保留原模型、聊天记录和项目归属。</p>
 
 <p align="center">
-  <a href="https://github.com/EwwwzhI/codex-switch/releases/download/v0.2.1/codex-provider-switcher-v0.2.1-windows-x64.zip">下载 Windows x64 版 · v0.2.1</a> ·
+  <a href="https://github.com/EwwwzhI/codex-switch/releases/download/v0.2.2/codex-provider-switcher-v0.2.2-windows-x64.zip">下载 Windows x64 版 · v0.2.2</a> ·
   <a href="docs/guide.md">图文指南与命令行</a> ·
   <a href="CHANGELOG.md">更新记录</a> ·
   <a href="VALIDATION.md">验收报告</a>
@@ -27,7 +27,7 @@
 
 ## 安装与升级
 
-1. 从 [v0.2.1 发布页](https://github.com/EwwwzhI/codex-switch/releases/tag/v0.2.1) 下载 `codex-provider-switcher-v0.2.1-windows-x64.zip`。用 PowerShell 的 `Get-FileHash` 计算 SHA-256，与同一页的 `SHA256SUMS.txt` 核对。
+1. 从 [v0.2.2 发布页](https://github.com/EwwwzhI/codex-switch/releases/tag/v0.2.2) 下载 `codex-provider-switcher-v0.2.2-windows-x64.zip`。用 PowerShell 的 `Get-FileHash` 计算 SHA-256，与同一页的 `SHA256SUMS.txt` 核对。
 2. 将整个压缩包解压到固定目录，双击 **Codex Switch.exe**。无需安装 Python。程序未签名，Windows 可能提示“未知发布者”，请先核实来源。
 3. 如需桌面快捷方式，在解压目录打开 PowerShell，运行 `.\install-shortcut.ps1`。
 
@@ -48,8 +48,8 @@
 
 1. **找到会话。** 左下角“数据目录”可查看或切换目录。按 `Ctrl+F` 搜索，或在“项目”“聊天”中浏览。单条直接点标题，批量操作勾选行首或项目名旁的复选框。
 2. **检查运行状态。** 如右下角仍显示“Codex 运行中”，可以点“退出 Codex…”核对进程，也可以手动关闭后按 `F5` 刷新。
-3. **预览并确认。** 点右侧目标服务商，核对会话、目标和保留的模型。特别留意被筛选隐藏的勾选。点“确认切换”才会写入，取消预览不会修改会话。
-4. **验证结果。** 重新打开 Codex 检查历史记录。工具只验证本地变更，实际请求通道需在目标服务端核对。如需撤销，先阅读[恢复条件](docs/guide.md#restore)，新增消息会阻止覆盖。
+3. **选中并确认。** 点右侧目标服务商即可在卡片底部查看变更摘要、跳过条数和保留的模型（也可点“查看明细”逐条核对，或右键会话/项目直接通过“切换到 ▸”操作）。确认无误后点主按钮执行；如果包含被筛选隐藏的勾选或 Codex 仍在运行，会先弹窗二次确认。
+4. **验证结果或一键撤销。** 切换完成后底部会弹出非阻塞提示条，10 秒内点“撤销”可直接恢复备份。重新打开 Codex 检查历史记录；工具只验证本地变更，实际请求通道需在目标服务端核对。如需稍后撤销，先阅读[恢复条件](docs/guide.md#restore)，新增消息会阻止覆盖。
 
 ## 常用操作
 

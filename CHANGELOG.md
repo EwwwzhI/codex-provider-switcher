@@ -2,6 +2,14 @@
 
 本项目的重要变更记录在此文件中。版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [0.2.2] - 2026-12-23
+
+- **列表内单选与卡片内确认**：点击服务商不再直接弹窗，改为单选高亮，并在卡片底部实时展示变更摘要、保留模型及跳过条数；批量勾选时每行右侧显示“N 条在用”。离线且无被筛选隐藏的勾选时，点主按钮即可直接完成备份并切换，随时可点“查看明细”核对逐条清单；Codex 运行中或包含隐藏勾选时自动弹窗二次确认。
+- **单服务商引导与配置自动刷新**：仅有一个已配置服务商时，底部提供“打开 config.toml”和“复制配置模板”（仅含 `env_key` 环境变量名，不含真实密钥）；自动监听 `config.toml`，保存后无需按 `F5` 自动刷新服务商列表。
+- **历史未配置服务商只读展示**：会话数据库中出现过、但当前未写入 `config.toml` 的服务商以灰色“未配置”项展示，不可误选为目标。
+- **右键快捷切换与就近撤销条**：右键会话、已勾选集合或项目文件夹可从“切换到 ▸”子菜单直接切换并复制任务 ID；切换完成后卡片底部弹出非阻塞成功提示条，10 秒内可一键“撤销”恢复备份。
+- 仓库更名为 `codex-switch`，更新文档与发布链接。Windows 自动化测试增至 145 项。
+
 ## [0.2.1] - 2026-12-23
 
 - 应用更名为 **Codex Switch**。主程序改为 `Codex Switch.exe`，命令行仍使用 `codex-provider.exe`。窗口、设置、系统托盘和快捷方式统一使用蓝色折叠双箭头图标，提供 13 个尺寸。
@@ -45,6 +53,7 @@
 - 应用变更和恢复前必须完全退出 Codex、CLI 及相关编辑器后端。
 - 本项目是独立社区工具，不是 OpenAI 或 Codex 官方产品。
 
+[0.2.2]: https://github.com/EwwwzhI/codex-switch/releases/tag/v0.2.2
 [0.2.1]: https://github.com/EwwwzhI/codex-switch/releases/tag/v0.2.1
 [0.2.0]: https://github.com/EwwwzhI/codex-switch/releases/tag/v0.2.0
 [0.1.0]: https://github.com/EwwwzhI/codex-switch/releases/tag/v0.1.0
