@@ -45,6 +45,6 @@
 - 应用变更和恢复前必须完全退出 Codex、CLI 及相关编辑器后端。
 - 本项目是独立社区工具，不是 OpenAI 或 Codex 官方产品。
 
-[0.2.1]: https://github.com/EwwwzhI/codex-provider-switcher/releases/tag/v0.2.1
-[0.2.0]: https://github.com/EwwwzhI/codex-provider-switcher/releases/tag/v0.2.0
-[0.1.0]: https://github.com/EwwwzhI/codex-provider-switcher/releases/tag/v0.1.0
+[0.2.1]: https://github.com/EwwwzhI/codex-switch/releases/tag/v0.2.1
+[0.2.0]: https://github.com/EwwwzhI/codex-switch/releases/tag/v0.2.0
+[0.1.0]: https://github.com/EwwwzhI/codex-switch/releases/tag/v0.1.0

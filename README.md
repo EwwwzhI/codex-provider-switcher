@@ -7,15 +7,15 @@
 <p align="center">在 Windows 上为已有的 Codex 会话切换服务商，保留原模型、聊天记录和项目归属。</p>
 
 <p align="center">
-  <a href="https://github.com/EwwwzhI/codex-provider-switcher/releases/download/v0.2.1/codex-provider-switcher-v0.2.1-windows-x64.zip">下载 Windows x64 版 · v0.2.1</a> ·
+  <a href="https://github.com/EwwwzhI/codex-switch/releases/download/v0.2.1/codex-provider-switcher-v0.2.1-windows-x64.zip">下载 Windows x64 版 · v0.2.1</a> ·
   <a href="docs/guide.md">图文指南与命令行</a> ·
   <a href="CHANGELOG.md">更新记录</a> ·
   <a href="VALIDATION.md">验收报告</a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/EwwwzhI/codex-provider-switcher/actions/workflows/tests.yml"><img alt="Windows 测试" src="https://github.com/EwwwzhI/codex-provider-switcher/actions/workflows/tests.yml/badge.svg"></a>
-  <a href="https://github.com/EwwwzhI/codex-provider-switcher/releases/latest"><img alt="已发布版本" src="https://img.shields.io/github/v/release/EwwwzhI/codex-provider-switcher"></a>
+  <a href="https://github.com/EwwwzhI/codex-switch/actions/workflows/tests.yml"><img alt="Windows 测试" src="https://github.com/EwwwzhI/codex-switch/actions/workflows/tests.yml/badge.svg"></a>
+  <a href="https://github.com/EwwwzhI/codex-switch/releases/latest"><img alt="已发布版本" src="https://img.shields.io/github/v/release/EwwwzhI/codex-switch"></a>
   <a href="LICENSE"><img alt="MIT 许可证" src="https://img.shields.io/badge/license-MIT-087558"></a>
 </p>
 
@@ -27,7 +27,7 @@
 
 ## 安装与升级
 
-1. 从 [v0.2.1 发布页](https://github.com/EwwwzhI/codex-provider-switcher/releases/tag/v0.2.1) 下载 `codex-provider-switcher-v0.2.1-windows-x64.zip`。用 PowerShell 的 `Get-FileHash` 计算 SHA-256，与同一页的 `SHA256SUMS.txt` 核对。
+1. 从 [v0.2.1 发布页](https://github.com/EwwwzhI/codex-switch/releases/tag/v0.2.1) 下载 `codex-provider-switcher-v0.2.1-windows-x64.zip`。用 PowerShell 的 `Get-FileHash` 计算 SHA-256，与同一页的 `SHA256SUMS.txt` 核对。
 2. 将整个压缩包解压到固定目录，双击 **Codex Switch.exe**。无需安装 Python。程序未签名，Windows 可能提示“未知发布者”，请先核实来源。
 3. 如需桌面快捷方式，在解压目录打开 PowerShell，运行 `.\install-shortcut.ps1`。
 
